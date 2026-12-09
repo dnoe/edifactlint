@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "COPARN",
+      "valid": true,
+      "domain": {
+        "document_number": "PREADV-2026-55"
+      }
+    }
+  ]
+}

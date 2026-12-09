@@ -1,0 +1,7 @@
+{
+  "expect_http": 422,
+  "strict": true,
+  "expect_codes": [
+    "ERR_UNZ_COUNT_MISMATCH"
+  ]
+}

@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "VERMAS",
+      "valid": true,
+      "domain": {
+        "document_number": "VGM-2026-991"
+      }
+    }
+  ]
+}

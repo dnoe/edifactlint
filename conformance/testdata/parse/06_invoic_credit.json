@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "INVOIC",
+      "valid": true,
+      "domain": {
+        "document_number": "CRN-2026-12",
+        "is_credit_note": true,
+        "invoice_total": {
+          "minor_units": -2975
+        }
+      }
+    }
+  ]
+}

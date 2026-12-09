@@ -1,0 +1,48 @@
+{
+  "interchange": {
+    "syntax_id": "UNOC",
+    "syntax_ver": "3",
+    "sender_id": "4012345000016",
+    "receiver_id": "5412345000013",
+    "control_ref": "GEN2",
+    "include_una": true
+  },
+  "messages": [
+    {
+      "msg_ref": "1",
+      "msg_type": "DESADV",
+      "version": "D",
+      "release": "96A",
+      "agency": "UN",
+      "assoc_code": "EAN005",
+      "domain": {
+        "document_number": "ASN-GEN-200",
+        "despatch_date": "20261209",
+        "packages": [
+          {
+            "id": "1",
+            "packaging_level": "3",
+            "sscc18": "376123450000000016",
+            "children": [
+              {
+                "id": "2",
+                "packaging_level": "1",
+                "sscc18": "000012345600000018",
+                "items": [
+                  {
+                    "line_num": "1",
+                    "gtin": "4006381333931",
+                    "quantity": {
+                      "value": "24",
+                      "uom": "PCE"
+                    }
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ]
+}

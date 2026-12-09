@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "ORDERS",
+      "valid": true,
+      "domain": {
+        "document_number": "PO-2026-8812"
+      }
+    }
+  ]
+}

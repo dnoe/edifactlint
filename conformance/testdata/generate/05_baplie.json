@@ -1,0 +1,37 @@
+{
+  "interchange": {
+    "syntax_id": "UNOC",
+    "syntax_ver": "3",
+    "sender_id": "NLRTM",
+    "receiver_id": "MAEU",
+    "control_ref": "GEN5",
+    "include_una": true
+  },
+  "messages": [
+    {
+      "msg_ref": "1",
+      "msg_type": "BAPLIE",
+      "version": "D",
+      "release": "13B",
+      "agency": "UN",
+      "assoc_code": "SMDG31",
+      "domain": {
+        "document_number": "BAY-GEN-500",
+        "smdg_version": "3.1",
+        "vessel_name": "MADRID MAERSK",
+        "voyage": "VOY441E",
+        "containers": [
+          {
+            "container_id": "CSQU3054383",
+            "size_type": "45R1",
+            "stowage_cell": "0140282",
+            "gross_weight_hundredths_kg": 2420000,
+            "reefer_temp_tenths_c": -180,
+            "pol": "CNSHA",
+            "pod": "DEHAM"
+          }
+        ]
+      }
+    }
+  ]
+}

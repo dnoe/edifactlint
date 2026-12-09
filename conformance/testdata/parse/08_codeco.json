@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "CODECO",
+      "valid": true,
+      "domain": {
+        "document_number": "GATEIN-2026-01",
+        "movement": "gate_in"
+      }
+    }
+  ]
+}

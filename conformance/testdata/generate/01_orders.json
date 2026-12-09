@@ -1,0 +1,48 @@
+{
+  "interchange": {
+    "syntax_id": "UNOC",
+    "syntax_ver": "3",
+    "sender_id": "5412345000013",
+    "receiver_id": "4012345000016",
+    "control_ref": "GEN1",
+    "include_una": true
+  },
+  "messages": [
+    {
+      "msg_ref": "1",
+      "msg_type": "ORDERS",
+      "version": "D",
+      "release": "96A",
+      "agency": "UN",
+      "assoc_code": "EAN008",
+      "domain": {
+        "document_number": "PO-GEN-100",
+        "function_code": "9",
+        "order_date": "20261209",
+        "currency": "EUR",
+        "parties": [
+          {
+            "qualifier": "BY",
+            "id": "5412345000013",
+            "agency": "9",
+            "name": "ACME'S BUYER? CO"
+          }
+        ],
+        "lines": [
+          {
+            "line_num": "1",
+            "gtin": "4006381333931",
+            "quantity": {
+              "value": "10",
+              "uom": "PCE"
+            },
+            "unit_price": {
+              "amount": "4.50",
+              "minor_units": 450
+            }
+          }
+        ]
+      }
+    }
+  ]
+}

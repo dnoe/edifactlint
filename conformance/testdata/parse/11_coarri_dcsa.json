@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "format": "dcsa",
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "COARRI",
+      "dcsa": {
+        "eventType": "EQUIPMENT",
+        "equipmentEventTypeCode": "DISC"
+      }
+    }
+  ]
+}

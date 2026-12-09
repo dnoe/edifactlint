@@ -1,0 +1,32 @@
+{
+  "interchange": {
+    "syntax_id": "UNOC",
+    "syntax_ver": "3",
+    "sender_id": "SHIPPER",
+    "receiver_id": "CARRIER",
+    "control_ref": "GEN6",
+    "include_una": true
+  },
+  "messages": [
+    {
+      "msg_ref": "1",
+      "msg_type": "VERMAS",
+      "version": "D",
+      "release": "16B",
+      "agency": "UN",
+      "assoc_code": "SMDG10",
+      "domain": {
+        "document_number": "VGM-GEN-600",
+        "signatory": "MARIA SCHMIDT",
+        "containers": [
+          {
+            "container_id": "CSQU3054383",
+            "size_type": "45G1",
+            "method": "SM1",
+            "vgm_hundredths_kg": 2485000
+          }
+        ]
+      }
+    }
+  ]
+}

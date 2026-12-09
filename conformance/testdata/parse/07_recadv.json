@@ -1,0 +1,13 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "RECADV",
+      "valid": true,
+      "domain": {
+        "document_number": "REC-2026-309"
+      }
+    }
+  ]
+}

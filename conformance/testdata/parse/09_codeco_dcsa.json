@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "format": "dcsa",
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "CODECO",
+      "dcsa": {
+        "eventType": "EQUIPMENT",
+        "equipmentEventTypeCode": "GTIN"
+      }
+    }
+  ]
+}

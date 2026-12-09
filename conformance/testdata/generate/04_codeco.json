@@ -1,0 +1,34 @@
+{
+  "interchange": {
+    "syntax_id": "UNOY",
+    "syntax_ver": "4",
+    "sender_id": "TERMHAM",
+    "receiver_id": "MSCU",
+    "control_ref": "GEN4",
+    "include_una": true
+  },
+  "messages": [
+    {
+      "msg_ref": "1",
+      "msg_type": "CODECO",
+      "version": "D",
+      "release": "95B",
+      "agency": "UN",
+      "assoc_code": "SMDG20",
+      "domain": {
+        "document_number": "GATE-GEN-400",
+        "document_code": "34",
+        "movement": "gate_in",
+        "containers": [
+          {
+            "container_id": "CSQU3054383",
+            "size_type": "45G1",
+            "event_time": "202612091430",
+            "location": "DEHAM",
+            "vgm_hundredths_kg": 2485000
+          }
+        ]
+      }
+    }
+  ]
+}

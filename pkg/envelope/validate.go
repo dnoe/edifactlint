@@ -1,0 +1,837 @@
+package envelope
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+)
+
+var validSyntaxIDs = map[string]bool{
+	"UNOA": true,
+	"UNOB": true,
+	"UNOC": true,
+	"UNOD": true,
+	"UNOE": true,
+	"UNOY": true,
+}
+
+func isUNOAChar(b byte) bool {
+	if (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') {
+		return true
+	}
+	switch b {
+	case ' ', '.', ',', '-', '(', ')', '/', '=', '+', ':', '\'', '?', '!', '"', '%', '&', '*', ';', '<', '>':
+		return true
+	}
+	return false
+}
+
+// Validate runs full ISO 9735 envelope, charset, check-digit, CPS DAG, and BAPLIE stowage checks.
+func Validate(ic *Interchange) []Issue {
+	if ic == nil {
+		return []Issue{{Severity: "error", Code: "ERR_INVALID_INTERCHANGE", Message: "nil interchange", CONTRLCode: "13"}}
+	}
+	var issues []Issue
+
+	// 1. Syntax identifier check
+	synID := strings.ToUpper(strings.TrimSpace(ic.SyntaxID))
+	if synID == "" {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MISSING_SYNTAX_ID",
+			Message:    "UNB S001 syntax identifier is missing",
+			SegmentTag: "UNB",
+			SegmentPos: ic.UNB.Index,
+			ElementPos: 1,
+			CONTRLCode: "13",
+		})
+	} else if !validSyntaxIDs[synID] {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_UNSUPPORTED_SYNTAX",
+			Message:    fmt.Sprintf("unsupported UNB syntax identifier %q", synID),
+			SegmentTag: "UNB",
+			SegmentPos: ic.UNB.Index,
+			ElementPos: 1,
+			CONTRLCode: "28",
+			BadValue:   synID,
+		})
+	}
+
+	if ic.ControlRef == "" {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MISSING_UNB_REF",
+			Message:    "UNB05 interchange control reference is missing",
+			SegmentTag: "UNB",
+			SegmentPos: ic.UNB.Index,
+			ElementPos: 5,
+			CONTRLCode: "13",
+		})
+	}
+
+	// 2. UNOA charset validation on element values
+	if synID == "UNOA" {
+		for _, seg := range ic.Segments {
+			for ei, el := range seg.Elements {
+				val := el.Unescaped
+				for bi := 0; bi < len(val); bi++ {
+					if !isUNOAChar(val[bi]) {
+						issues = append(issues, Issue{
+							Severity:   "error",
+							Code:       "ERR_CHARSET_VIOLATION",
+							Message:    fmt.Sprintf("UNOA level-A character violation in %s element %d (%q)", seg.Tag, ei+1, val),
+							SegmentTag: seg.Tag,
+							SegmentPos: seg.MsgPos,
+							ElementPos: ei + 1,
+							CONTRLCode: "37",
+							BadValue:   val,
+						})
+						break
+					}
+				}
+			}
+		}
+	}
+
+	// 3. Functional groups (UNG..UNE)
+	for _, grp := range ic.Groups {
+		if grp.UNE == nil {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_MISSING_UNE",
+				Message:    fmt.Sprintf("functional group %q missing UNE trailer", grp.GroupRef),
+				SegmentTag: "UNG",
+				SegmentPos: grp.UNG.Index,
+				CONTRLCode: "13",
+			})
+		} else {
+			uneRef := grp.UNE.ElemVal(2)
+			if grp.GroupRef != "" && uneRef != grp.GroupRef {
+				issues = append(issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_UNE_REF_MISMATCH",
+					Message:    fmt.Sprintf("UNE02 reference %q does not match UNG05 %q", uneRef, grp.GroupRef),
+					SegmentTag: "UNE",
+					SegmentPos: grp.UNE.Index,
+					ElementPos: 2,
+					CONTRLCode: "12",
+					BadValue:   uneRef,
+				})
+			}
+			uneCount, err := strconv.Atoi(grp.UNE.ElemVal(1))
+			if err != nil || uneCount != len(grp.Messages) {
+				issues = append(issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_UNE_COUNT_MISMATCH",
+					Message:    fmt.Sprintf("UNE01 count %q != actual %d messages in group", grp.UNE.ElemVal(1), len(grp.Messages)),
+					SegmentTag: "UNE",
+					SegmentPos: grp.UNE.Index,
+					ElementPos: 1,
+					CONTRLCode: "39",
+					BadValue:   grp.UNE.ElemVal(1),
+				})
+			}
+		}
+		for i := range grp.Messages {
+			issues = append(issues, validateMessage(ic, &grp.Messages[i])...)
+		}
+	}
+
+	// 4. Top-level messages (without UNG)
+	for i := range ic.Messages {
+		issues = append(issues, validateMessage(ic, &ic.Messages[i])...)
+	}
+
+	// 5. UNZ trailer validation
+	if ic.UNZ == nil {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MISSING_UNZ",
+			Message:    "interchange missing UNZ trailer",
+			SegmentTag: "UNB",
+			SegmentPos: ic.UNB.Index,
+			CONTRLCode: "13",
+		})
+	} else {
+		unzRef := ic.UNZ.ElemVal(2)
+		if ic.ControlRef != "" && unzRef != ic.ControlRef {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_UNZ_REF_MISMATCH",
+				Message:    fmt.Sprintf("UNZ02 reference %q does not match UNB05 %q", unzRef, ic.ControlRef),
+				SegmentTag: "UNZ",
+				SegmentPos: ic.UNZ.Index,
+				ElementPos: 2,
+				CONTRLCode: "12",
+				BadValue:   unzRef,
+			})
+		}
+		expectedUNZ := len(ic.Messages)
+		if len(ic.Groups) > 0 {
+			expectedUNZ = len(ic.Groups) + len(ic.Messages)
+		}
+		unzCount, err := strconv.Atoi(ic.UNZ.ElemVal(1))
+		if err != nil || unzCount != expectedUNZ {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_UNZ_COUNT_MISMATCH",
+				Message:    fmt.Sprintf("UNZ01 count %q != actual %d top-level units", ic.UNZ.ElemVal(1), expectedUNZ),
+				SegmentTag: "UNZ",
+				SegmentPos: ic.UNZ.Index,
+				ElementPos: 1,
+				CONTRLCode: "39",
+				BadValue:   ic.UNZ.ElemVal(1),
+			})
+		}
+	}
+
+	return issues
+}
+
+func validateMessage(ic *Interchange, msg *Message) []Issue {
+	var issues []Issue
+	if msg.MsgRef == "" {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MISSING_UNH_REF",
+			Message:    "UNH01 message reference number is missing",
+			SegmentTag: "UNH",
+			SegmentPos: 1,
+			ElementPos: 1,
+			CONTRLCode: "13",
+		})
+	}
+	if msg.MsgType == "" {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MISSING_MSG_TYPE",
+			Message:    "UNH02 message type identifier is missing",
+			SegmentTag: "UNH",
+			SegmentPos: 1,
+			ElementPos: 2,
+			CONTRLCode: "13",
+			MessageRef: msg.MsgRef,
+		})
+	}
+
+	if msg.UNT == nil {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MISSING_UNT",
+			Message:    fmt.Sprintf("message %q missing UNT trailer", msg.MsgRef),
+			SegmentTag: "UNH",
+			SegmentPos: 1,
+			CONTRLCode: "13",
+			MessageRef: msg.MsgRef,
+		})
+	} else {
+		untRef := msg.UNT.ElemVal(2)
+		if msg.MsgRef != "" && untRef != msg.MsgRef {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_UNT_REF_MISMATCH",
+				Message:    fmt.Sprintf("UNT02 reference %q does not match UNH01 %q", untRef, msg.MsgRef),
+				SegmentTag: "UNT",
+				SegmentPos: msg.UNT.MsgPos,
+				ElementPos: 2,
+				CONTRLCode: "12",
+				MessageRef: msg.MsgRef,
+				BadValue:   untRef,
+			})
+		}
+		untCount, err := strconv.Atoi(msg.UNT.ElemVal(1))
+		actualCount := len(msg.Segments)
+		if err != nil || untCount != actualCount {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_UNT_COUNT_MISMATCH",
+				Message:    fmt.Sprintf("UNT01 inclusive segment count %q != actual %d segments (UNH..UNT)", msg.UNT.ElemVal(1), actualCount),
+				SegmentTag: "UNT",
+				SegmentPos: msg.UNT.MsgPos,
+				ElementPos: 1,
+				CONTRLCode: "39",
+				MessageRef: msg.MsgRef,
+				BadValue:   msg.UNT.ElemVal(1),
+			})
+		}
+	}
+
+	// Common segment-level check digits across message types
+	var linCount int
+	var cnt2Val string
+	var cnt2Pos int
+	var hasVGM bool
+	var vgmPositive bool
+	var vgmSegPos int
+	var baplieCells = make(map[string]int)
+
+	// INVOIC reconciliation accumulators (int64 minor units, scale=2)
+	var lineNetSum int64
+	var hasLineNet bool
+	var alcNetDelta int64
+	var moa79, moa125, moa176, moa77 int64
+	var hasMoa79, hasMoa125, hasMoa176, hasMoa77 bool
+	var inSummary bool
+	var curALCType string
+
+	decMark := ic.Delimiters.DecMark
+
+	for _, seg := range msg.Segments {
+		switch seg.Tag {
+		case "NAD":
+			// NAD+BY+5412345000013::9
+			id := seg.CompVal(2, 0)
+			agency := seg.CompVal(2, 2)
+			if agency == "9" && id != "" && !ValidateGLN(id) {
+				issues = append(issues, Issue{
+					Severity:     "error",
+					Code:         "ERR_INVALID_GLN",
+					Message:      fmt.Sprintf("invalid GS1 GLN-13 Modulo-10 check digit %q in NAD", id),
+					SegmentTag:   "NAD",
+					SegmentPos:   seg.MsgPos,
+					ElementPos:   2,
+					ComponentPos: 1,
+					CONTRLCode:   "12",
+					MessageRef:   msg.MsgRef,
+					BadValue:     id,
+				})
+			}
+		case "LIN":
+			linCount++
+			gtin := seg.CompVal(3, 0)
+			gtinQual := strings.ToUpper(seg.CompVal(3, 1))
+			if (gtinQual == "EN" || gtinQual == "SRV" || gtinQual == "UP") && gtin != "" {
+				if !ValidateGTIN(gtin) {
+					issues = append(issues, Issue{
+						Severity:     "error",
+						Code:         "ERR_INVALID_GTIN",
+						Message:      fmt.Sprintf("invalid GS1 GTIN Modulo-10 check digit %q in LIN", gtin),
+						SegmentTag:   "LIN",
+						SegmentPos:   seg.MsgPos,
+						ElementPos:   3,
+						ComponentPos: 1,
+						CONTRLCode:   "12",
+						MessageRef:   msg.MsgRef,
+						BadValue:     gtin,
+					})
+				}
+			}
+		case "GIN":
+			if strings.ToUpper(seg.ElemVal(1)) == "BJ" {
+				for ei := 2; ei <= len(seg.Elements); ei++ {
+					rawSSCC := seg.CompVal(ei, 0)
+					if rawSSCC == "" {
+						continue
+					}
+					if _, ok := ValidateSSCC18(rawSSCC); !ok {
+						issues = append(issues, Issue{
+							Severity:   "error",
+							Code:       "ERR_INVALID_SSCC18",
+							Message:    fmt.Sprintf("invalid GS1 SSCC-18 Modulo-10 check digit %q in GIN+BJ", rawSSCC),
+							SegmentTag: "GIN",
+							SegmentPos: seg.MsgPos,
+							ElementPos: ei,
+							CONTRLCode: "12",
+							MessageRef: msg.MsgRef,
+							BadValue:   rawSSCC,
+						})
+					}
+				}
+			}
+		case "EQD":
+			if strings.ToUpper(seg.ElemVal(1)) == "CN" {
+				cid := seg.CompVal(2, 0)
+				if cid != "" {
+					info, err := ValidateISO6346(cid)
+					if err != nil || !info.Valid {
+						msgText := fmt.Sprintf("invalid ISO 6346 container number %q in EQD+CN", cid)
+						if err == nil {
+							msgText = fmt.Sprintf("ISO 6346 container %q check digit %c != expected %c", cid, info.CheckDigit, info.ExpectedCheckDigit)
+						}
+						issues = append(issues, Issue{
+							Severity:     "error",
+							Code:         "ERR_INVALID_ISO6346",
+							Message:      msgText,
+							SegmentTag:   "EQD",
+							SegmentPos:   seg.MsgPos,
+							ElementPos:   2,
+							ComponentPos: 1,
+							CONTRLCode:   "12",
+							MessageRef:   msg.MsgRef,
+							BadValue:     cid,
+						})
+					}
+				}
+			}
+		case "LOC":
+			if msg.MsgType == "BAPLIE" && seg.ElemVal(1) == "147" {
+				coord := seg.CompVal(2, 0)
+				if coord != "" {
+					brt, err := ParseBayRowTier(coord)
+					if err != nil {
+						issues = append(issues, Issue{
+							Severity:     "error",
+							Code:         "ERR_INVALID_STOWAGE_CELL",
+							Message:      err.Error(),
+							SegmentTag:   "LOC",
+							SegmentPos:   seg.MsgPos,
+							ElementPos:   2,
+							ComponentPos: 1,
+							CONTRLCode:   "12",
+							MessageRef:   msg.MsgRef,
+							BadValue:     coord,
+						})
+					} else if prevPos, exists := baplieCells[brt.Raw]; exists {
+						issues = append(issues, Issue{
+							Severity:     "error",
+							Code:         "ERR_BAPLIE_CELL_COLLISION",
+							Message:      fmt.Sprintf("duplicate BAPLIE LOC+147 stowage coordinate %s (previously occupied at segment %d)", brt.Raw, prevPos),
+							SegmentTag:   "LOC",
+							SegmentPos:   seg.MsgPos,
+							ElementPos:   2,
+							ComponentPos: 1,
+							CONTRLCode:   "12",
+							MessageRef:   msg.MsgRef,
+							BadValue:     coord,
+						})
+					} else {
+						baplieCells[brt.Raw] = seg.MsgPos
+					}
+				}
+			}
+		case "MEA":
+			if msg.MsgType == "VERMAS" && strings.ToUpper(seg.ElemVal(1)) == "AAE" && strings.ToUpper(seg.CompVal(2, 0)) == "VGM" {
+				hasVGM = true
+				vgmSegPos = seg.MsgPos
+				wRaw := seg.CompVal(3, 1)
+				if wVal, err := ParseDecimalInt64(wRaw, decMark, 2); err == nil && wVal > 0 {
+					vgmPositive = true
+				}
+			}
+		case "CNT":
+			if seg.CompVal(1, 0) == "2" {
+				cnt2Val = seg.CompVal(1, 1)
+				cnt2Pos = seg.MsgPos
+			}
+		case "UNS":
+			if strings.ToUpper(seg.ElemVal(1)) == "S" {
+				inSummary = true
+				curALCType = ""
+			}
+		case "ALC":
+			curALCType = strings.ToUpper(seg.ElemVal(1))
+		case "MOA":
+			if msg.MsgType == "INVOIC" {
+				qual := seg.CompVal(1, 0)
+				valRaw := seg.CompVal(1, 1)
+				if amt, err := ParseDecimalInt64(valRaw, decMark, 2); err == nil {
+					if !inSummary {
+						if qual == "203" {
+							lineNetSum += amt
+							hasLineNet = true
+						} else if qual == "8" && curALCType == "C" {
+							alcNetDelta += amt
+						} else if qual == "8" && curALCType == "A" {
+							alcNetDelta -= amt
+						}
+					} else {
+						switch qual {
+						case "79":
+							moa79 = amt
+							hasMoa79 = true
+						case "125":
+							moa125 = amt
+							hasMoa125 = true
+						case "176":
+							moa176 = amt
+							hasMoa176 = true
+						case "77":
+							moa77 = amt
+							hasMoa77 = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	if msg.MsgType == "DESADV" {
+		cpsTree := BuildCPSTree(msg)
+		issues = append(issues, cpsTree.Issues...)
+	}
+
+	if msg.MsgType == "ORDERS" && cnt2Val != "" {
+		if c, err := strconv.Atoi(cnt2Val); err == nil && c != linCount {
+			issues = append(issues, Issue{
+				Severity:     "warning",
+				Code:         "WARN_ORDERS_CNT_MISMATCH",
+				Message:      fmt.Sprintf("CNT+2 line count %d != actual %d LIN segments", c, linCount),
+				SegmentTag:   "CNT",
+				SegmentPos:   cnt2Pos,
+				ElementPos:   1,
+				ComponentPos: 2,
+				MessageRef:   msg.MsgRef,
+				BadValue:     cnt2Val,
+			})
+		}
+	}
+
+	if msg.MsgType == "VERMAS" && (!hasVGM || !vgmPositive) {
+		pos := vgmSegPos
+		if pos == 0 {
+			pos = 1
+		}
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_VERMAS_MISSING_VGM",
+			Message:    "VERMAS requires positive MEA+AAE+VGM verified gross mass weight (> 0)",
+			SegmentTag: "MEA",
+			SegmentPos: pos,
+			CONTRLCode: "13",
+			MessageRef: msg.MsgRef,
+		})
+	}
+
+	if msg.MsgType == "INVOIC" && hasLineNet {
+		expectedTaxable := lineNetSum + alcNetDelta
+		if hasMoa79 {
+			diff := lineNetSum - moa79
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 1 {
+				issues = append(issues, Issue{
+					Severity:   "warning",
+					Code:       "WARN_INVOIC_MOA_IMBALANCE",
+					Message:    fmt.Sprintf("INVOIC MOA+79 (%s) != sum(MOA+203) (%s)", FormatDecimalInt64(moa79, decMark, 2), FormatDecimalInt64(lineNetSum, decMark, 2)),
+					SegmentTag: "MOA",
+					MessageRef: msg.MsgRef,
+				})
+			}
+		}
+		if hasMoa125 && hasMoa176 && hasMoa77 {
+			diff := (moa125 + moa176) - moa77
+			if diff < 0 {
+				diff = -diff
+			}
+			if diff > 1 {
+				issues = append(issues, Issue{
+					Severity:   "warning",
+					Code:       "WARN_INVOIC_MOA_IMBALANCE",
+					Message:    fmt.Sprintf("INVOIC MOA+125 + MOA+176 (%s) != MOA+77 (%s)", FormatDecimalInt64(moa125+moa176, decMark, 2), FormatDecimalInt64(moa77, decMark, 2)),
+					SegmentTag: "MOA",
+					MessageRef: msg.MsgRef,
+				})
+			}
+			_ = expectedTaxable
+		}
+	}
+
+	return issues
+}
+
+// BuildCPSTree constructs and validates the DESADV CPS packing hierarchy DAG.
+func BuildCPSTree(msg *Message) *CPSTree {
+	tree := &CPSTree{
+		NodesByID: make(map[string]*CPSNode),
+	}
+	if msg == nil {
+		return tree
+	}
+
+	var nodes []*CPSNode
+	var cur *CPSNode
+
+	for _, seg := range msg.Segments {
+		switch seg.Tag {
+		case "CPS":
+			id := strings.TrimSpace(seg.ElemVal(1))
+			parentID := strings.TrimSpace(seg.ElemVal(2))
+			lvl := strings.TrimSpace(seg.ElemVal(3))
+			node := &CPSNode{
+				ID:             id,
+				ParentID:       parentID,
+				PackagingLevel: lvl,
+				SegmentPos:     seg.MsgPos,
+			}
+			if id == "" {
+				tree.Issues = append(tree.Issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_CPS_MISSING_ID",
+					Message:    "CPS01 hierarchical ID is missing",
+					SegmentTag: "CPS",
+					SegmentPos: seg.MsgPos,
+					ElementPos: 1,
+					CONTRLCode: "13",
+					MessageRef: msg.MsgRef,
+				})
+			} else if _, dup := tree.NodesByID[id]; dup {
+				tree.Issues = append(tree.Issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_CPS_DUPLICATE_ID",
+					Message:    fmt.Sprintf("duplicate CPS hierarchical ID %q", id),
+					SegmentTag: "CPS",
+					SegmentPos: seg.MsgPos,
+					ElementPos: 1,
+					CONTRLCode: "12",
+					MessageRef: msg.MsgRef,
+					BadValue:   id,
+				})
+			} else {
+				tree.NodesByID[id] = node
+			}
+			nodes = append(nodes, node)
+			cur = node
+		case "GIN":
+			if cur != nil && strings.ToUpper(seg.ElemVal(1)) == "BJ" {
+				for ei := 2; ei <= len(seg.Elements); ei++ {
+					if v := seg.CompVal(ei, 0); v != "" {
+						cur.SSCC18s = append(cur.SSCC18s, v)
+					}
+				}
+			}
+		case "LIN":
+			if cur != nil {
+				if g := seg.CompVal(3, 0); g != "" {
+					cur.GTINs = append(cur.GTINs, g)
+				}
+			}
+		case "QTY":
+			if cur != nil && seg.CompVal(1, 0) == "12" {
+				cur.QtyTotal = seg.CompVal(1, 1)
+			}
+		}
+	}
+
+	tree.NodeCount = len(nodes)
+	for _, n := range nodes {
+		if n.ParentID == "" {
+			tree.Roots = append(tree.Roots, n)
+			continue
+		}
+		if n.ParentID == n.ID {
+			tree.Issues = append(tree.Issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_CPS_CYCLE",
+				Message:    fmt.Sprintf("CPS node %q references itself as parent", n.ID),
+				SegmentTag: "CPS",
+				SegmentPos: n.SegmentPos,
+				ElementPos: 2,
+				CONTRLCode: "12",
+				MessageRef: msg.MsgRef,
+				BadValue:   n.ParentID,
+			})
+			tree.OrphanNodes = append(tree.OrphanNodes, n)
+			continue
+		}
+		parent, ok := tree.NodesByID[n.ParentID]
+		if !ok {
+			tree.Issues = append(tree.Issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_CPS_ORPHAN_PARENT",
+				Message:    fmt.Sprintf("CPS node %q references missing parent CPS %q", n.ID, n.ParentID),
+				SegmentTag: "CPS",
+				SegmentPos: n.SegmentPos,
+				ElementPos: 2,
+				CONTRLCode: "12",
+				MessageRef: msg.MsgRef,
+				BadValue:   n.ParentID,
+			})
+			tree.OrphanNodes = append(tree.OrphanNodes, n)
+			continue
+		}
+		parent.Children = append(parent.Children, n)
+		// Monotonic nesting check: outer (3) should not be nested under inner (1).
+		if parent.PackagingLevel == "1" && n.PackagingLevel == "3" {
+			tree.Issues = append(tree.Issues, Issue{
+				Severity:   "warning",
+				Code:       "WARN_CPS_INVERTED_LEVEL",
+				Message:    fmt.Sprintf("CPS node %q (level 3 outer) nested under parent %q (level 1 inner)", n.ID, parent.ID),
+				SegmentTag: "CPS",
+				SegmentPos: n.SegmentPos,
+				ElementPos: 3,
+				MessageRef: msg.MsgRef,
+				BadValue:   n.PackagingLevel,
+			})
+		}
+	}
+
+	// Cycle detection using 3-color DFS
+	const (
+		unvisited = 0
+		visiting  = 1
+		visited   = 2
+	)
+	state := make(map[*CPSNode]int, len(nodes))
+	var dfs func(n *CPSNode)
+	dfs = func(n *CPSNode) {
+		state[n] = visiting
+		for _, ch := range n.Children {
+			if state[ch] == visiting {
+				tree.Issues = append(tree.Issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_CPS_CYCLE",
+					Message:    fmt.Sprintf("cycle detected in CPS hierarchy involving %q -> %q", n.ID, ch.ID),
+					SegmentTag: "CPS",
+					SegmentPos: ch.SegmentPos,
+					ElementPos: 2,
+					CONTRLCode: "12",
+					MessageRef: msg.MsgRef,
+					BadValue:   ch.ParentID,
+				})
+				continue
+			}
+			if state[ch] == unvisited {
+				dfs(ch)
+			}
+		}
+		state[n] = visited
+	}
+	for _, n := range nodes {
+		if state[n] == unvisited {
+			dfs(n)
+		}
+	}
+
+	return tree
+}
+
+// RenderCPSTreeASCII renders an ASCII hierarchy diagram for DESADV CPS trees.
+func RenderCPSTreeASCII(msg *Message, tree *CPSTree) string {
+	if msg == nil || tree == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "DESADV %s (ref %s) — %d CPS nodes\n", msg.Version+msg.Release, msg.MsgRef, tree.NodeCount)
+	seen := make(map[*CPSNode]bool)
+	var walk func(n *CPSNode, prefix string, isLast bool, depth int)
+	walk = func(n *CPSNode, prefix string, isLast bool, depth int) {
+		if depth > 64 || seen[n] {
+			return
+		}
+		seen[n] = true
+		conn := "├── "
+		nextPref := prefix + "│   "
+		if isLast {
+			conn = "└── "
+			nextPref = prefix + "    "
+		}
+		if depth == 0 {
+			conn = ""
+			nextPref = " "
+		}
+		lvlLabel := "hierarchy"
+		switch n.PackagingLevel {
+		case "1":
+			lvlLabel = "inner"
+		case "3":
+			lvlLabel = "outer"
+		case "4":
+			lvlLabel = "flat"
+		}
+		line := fmt.Sprintf("%s%s[CPS#%s] (%s)", prefix, conn, n.ID, lvlLabel)
+		for _, s := range n.SSCC18s {
+			_, ok := ValidateSSCC18(s)
+			tag := "MOD10 OK"
+			if !ok {
+				tag = "MOD10 ERR"
+			}
+			line += fmt.Sprintf(" | SSCC:%s [%s]", s, tag)
+		}
+		for _, g := range n.GTINs {
+			line += fmt.Sprintf(" | GTIN:%s", g)
+		}
+		if n.QtyTotal != "" {
+			line += fmt.Sprintf(" | QTY:%s", n.QtyTotal)
+		}
+		b.WriteString(line + "\n")
+		for i, ch := range n.Children {
+			walk(ch, nextPref, i == len(n.Children)-1, depth+1)
+		}
+	}
+	for i, r := range tree.Roots {
+		walk(r, "", i == len(tree.Roots)-1, 0)
+	}
+	if len(tree.OrphanNodes) > 0 {
+		b.WriteString("Orphaned CPS nodes:\n")
+		for _, o := range tree.OrphanNodes {
+			fmt.Fprintf(&b, "  [!] CPS#%s -> missing parent %q\n", o.ID, o.ParentID)
+		}
+	}
+	return b.String()
+}
+
+// ParseBayRowTier parses an ISO 9711 stowage cell coordinate (6-digit BAPLIE 2.2 or 7-digit BAPLIE 3.1).
+func ParseBayRowTier(coord string) (BayRowTier, error) {
+	c := strings.TrimSpace(coord)
+	for i := 0; i < len(c); i++ {
+		if c[i] < '0' || c[i] > '9' {
+			return BayRowTier{}, fmt.Errorf("invalid ISO 9711 stowage coordinate %q: must be 6 or 7 ASCII digits", coord)
+		}
+	}
+	var brt BayRowTier
+	switch len(c) {
+	case 6:
+		brt = BayRowTier{Raw: c, Format: "2.2", Bay: c[0:2], Row: c[2:4], Tier: c[4:6]}
+	case 7:
+		brt = BayRowTier{Raw: c, Format: "3.1", Bay: c[0:3], Row: c[3:5], Tier: c[5:7]}
+	default:
+		return BayRowTier{}, fmt.Errorf("invalid ISO 9711 stowage coordinate %q: expected 6 (2.2) or 7 (3.1) digits", coord)
+	}
+	tierNum, _ := strconv.Atoi(brt.Tier)
+	if tierNum >= 80 {
+		brt.Hold = "deck"
+	} else {
+		brt.Hold = "underdeck"
+	}
+	return brt, nil
+}
+
+// RenderBAPLIEASCII renders a stowage cell summary table for a BAPLIE message.
+func RenderBAPLIEASCII(msg *Message) string {
+	if msg == nil {
+		return ""
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "BAPLIE (%s:%s) Stowage Plan (ref %s)\n", msg.Version, msg.Release, msg.MsgRef)
+	var curLoc string
+	var curPos int
+	seen := make(map[string]int)
+	count := 0
+	for _, seg := range msg.Segments {
+		switch seg.Tag {
+		case "LOC":
+			if seg.ElemVal(1) == "147" {
+				curLoc = seg.CompVal(2, 0)
+				curPos = seg.MsgPos
+			}
+		case "EQD":
+			if strings.ToUpper(seg.ElemVal(1)) == "CN" && curLoc != "" {
+				cid := seg.CompVal(2, 0)
+				brt, err := ParseBayRowTier(curLoc)
+				locDesc := curLoc
+				if err == nil {
+					locDesc = fmt.Sprintf("%s (Bay %s Row %s Tier %s, %s)", brt.Raw, brt.Bay, brt.Row, brt.Tier, brt.Hold)
+				}
+				isoStatus := "ISO6346 ERR"
+				if info, err := ValidateISO6346(cid); err == nil && info.Valid {
+					isoStatus = "ISO6346 OK"
+				}
+				coll := ""
+				if prev, dup := seen[curLoc]; dup {
+					coll = fmt.Sprintf(" [COLLISION with seg %d]", prev)
+				} else {
+					seen[curLoc] = curPos
+				}
+				fmt.Fprintf(&b, "  - Cell %s -> %s [%s]%s\n", locDesc, cid, isoStatus, coll)
+				count++
+				curLoc = ""
+			}
+		}
+	}
+	if count == 0 {
+		b.WriteString("  (no LOC+147 / EQD+CN stowage entries found)\n")
+	}
+	return b.String()
+}

@@ -1,0 +1,52 @@
+{
+  "interchange": {
+    "syntax_id": "UNOC",
+    "syntax_ver": "3",
+    "sender_id": "4012345000016",
+    "receiver_id": "5412345000013",
+    "control_ref": "GEN3",
+    "include_una": true,
+    "dec_mark": ","
+  },
+  "messages": [
+    {
+      "msg_ref": "1",
+      "msg_type": "INVOIC",
+      "version": "D",
+      "release": "96A",
+      "agency": "UN",
+      "assoc_code": "EAN008",
+      "domain": {
+        "document_number": "INV-GEN-300",
+        "document_code": "380",
+        "invoice_date": "20261209",
+        "currency": "EUR",
+        "lines": [
+          {
+            "line_num": "1",
+            "gtin": "4006381333931",
+            "quantity": {
+              "value": "10",
+              "uom": "PCE"
+            },
+            "net_amount": {
+              "minor_units": 19950
+            },
+            "unit_price": {
+              "minor_units": 1995
+            }
+          }
+        ],
+        "taxable_amount": {
+          "minor_units": 19950
+        },
+        "tax_amount": {
+          "minor_units": 3791
+        },
+        "invoice_total": {
+          "minor_units": 23741
+        }
+      }
+    }
+  ]
+}

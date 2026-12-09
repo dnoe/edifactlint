@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "units_billed": 1,
+  "messages": [
+    {
+      "msg_type": "BAPLIE",
+      "valid": true,
+      "domain": {
+        "document_number": "BAY-22-001",
+        "smdg_version": "2.2"
+      }
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "expect_http": 422,
+  "strict": false,
+  "expect_error_code": "ERR_INVALID_INTERCHANGE"
+}
