@@ -27,27 +27,40 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 	}
 	var out bytes.Buffer
 	out.Grow(len(raw))
+	prevEnd := 0
 
-	for ii, ic := range ics {
-		if ii > 0 {
-			out.WriteByte('\n')
-		}
+	for _, ic := range ics {
 		if len(ic.UNARaw) == 9 {
-			out.Write(ic.UNARaw)
-			out.WriteByte('\n')
+			searchLimit := len(raw)
+			if len(ic.Segments) > 0 && ic.Segments[0].StartOffset <= searchLimit {
+				searchLimit = ic.Segments[0].StartOffset
+			}
+			if rel := bytes.Index(raw[prevEnd:searchLimit], ic.UNARaw); rel >= 0 {
+				u := prevEnd + rel
+				out.Write(raw[prevEnd:u])
+				out.Write(ic.UNARaw)
+				prevEnd = u + len(ic.UNARaw)
+			} else {
+				out.Write(ic.UNARaw)
+			}
 		}
 		d := ic.Delimiters
 		for _, seg := range ic.Segments {
+			if seg.StartOffset >= prevEnd && seg.EndOffset <= len(raw) {
+				out.Write(raw[prevEnd:seg.StartOffset])
+				prevEnd = seg.EndOffset
+			}
 			if opts.KeepSegments[seg.Tag] {
 				out.Write(seg.Raw)
-				out.WriteByte('\n')
 				continue
 			}
 			redacted := redactSegment(seg, d)
 			out.WriteString(redacted)
 			out.WriteByte(d.SegTerm)
-			out.WriteByte('\n')
 		}
+	}
+	if prevEnd < len(raw) {
+		out.Write(raw[prevEnd:])
 	}
 	return out.Bytes(), nil
 }
@@ -102,7 +115,7 @@ func redactSegment(seg Segment, d Delimiters) string {
 		}
 	case "COM":
 		if len(seg.Elements) >= 1 {
-			parts[1] = redactFirstComp(seg.Elements[0], d, "redacted@example.invalid")
+			parts[1] = redactAllCompsFirstMask(seg.Elements[0], d)
 		}
 	case "FTX":
 		// Redact free text in elem 4 (C108)
@@ -110,30 +123,41 @@ func redactSegment(seg Segment, d Delimiters) string {
 			parts[4] = redactAllCompsPreserveLen(seg.Elements[3], d)
 		}
 	case "RFF":
-		// Preserve qualifier, mask reference number unless special SM1/SM2
+		// Preserve qualifier and trailing C506 components (3..5), mask reference number unless SM1/SM2
 		if len(seg.Elements) >= 1 {
-			qual := strings.ToUpper(seg.CompVal(1, 0))
-			val := seg.CompVal(1, 1)
-			if val != "" && qual != "SM1" && qual != "SM2" {
-				parts[1] = Escape(qual, d) + string(d.CompSep) + maskAlnumPreserveLen(val)
-			}
+			parts[1] = mapElementReps(seg.Elements[0], d, func(comps []string) []string {
+				if len(comps) < 2 {
+					return comps
+				}
+				qual := strings.ToUpper(comps[0])
+				if comps[1] != "" && qual != "SM1" && qual != "SM2" {
+					out := append([]string(nil), comps...)
+					out[1] = maskAlnumPreserveLen(comps[1])
+					return out
+				}
+				return comps
+			})
 		}
 	case "GIN":
 		if strings.ToUpper(seg.ElemVal(1)) == "BJ" {
 			for ei := 2; ei <= len(seg.Elements); ei++ {
-				val := seg.CompVal(ei, 0)
-				if val == "" {
-					continue
-				}
-				if norm, ok := ValidateSSCC18(val); ok {
-					redSSCC := deterministicGS1Digits(norm, 18)
-					if len(val) == 20 && strings.HasPrefix(val, "00") {
-						redSSCC = "00" + redSSCC
+				parts[ei] = mapElementReps(seg.Elements[ei-1], d, func(comps []string) []string {
+					if len(comps) == 0 || comps[0] == "" {
+						return comps
 					}
-					parts[ei] = redSSCC
-				} else {
-					parts[ei] = maskDigitsPreserveLen(val)
-				}
+					out := append([]string(nil), comps...)
+					val := comps[0]
+					if norm, ok := ValidateSSCC18(val); ok {
+						redSSCC := deterministicGS1Digits(norm, 18)
+						if len(val) == 20 && strings.HasPrefix(val, "00") {
+							redSSCC = "00" + redSSCC
+						}
+						out[0] = redSSCC
+					} else {
+						out[0] = maskDigitsPreserveLen(val)
+					}
+					return out
+				})
 			}
 		}
 	case "EQD":
@@ -145,15 +169,29 @@ func redactSegment(seg Segment, d Delimiters) string {
 				parts[2] = replaceFirstComp(seg.Elements[1], d, maskAlnumPreserveLen(cid))
 			}
 		}
-	case "PRI", "MOA":
-		// Elem 1 comp 1 holds price/amount
-		if len(seg.Elements) >= 1 && len(seg.Elements[0].Components) >= 2 {
-			amt := seg.Elements[0].Components[1]
-			if amt != "" {
-				comps := append([]string(nil), seg.Elements[0].Components...)
-				comps[1] = redactNumericPreserveDec(amt, d.DecMark)
-				parts[1] = joinEscapedComps(comps, d)
-			}
+	case "PRI", "MOA", "PCD", "RTE":
+		// Elem 1 comp 1 (0-based index 1) holds price, amount, percentage, or unit rate
+		if len(seg.Elements) >= 1 {
+			parts[1] = mapElementReps(seg.Elements[0], d, func(comps []string) []string {
+				if len(comps) < 2 || comps[1] == "" {
+					return comps
+				}
+				out := append([]string(nil), comps...)
+				out[1] = redactNumericPreserveDec(comps[1], d.DecMark)
+				return out
+			})
+		}
+	case "CUX":
+		// Elem 3 holds exchange rate (5402)
+		if len(seg.Elements) >= 3 && seg.Elements[2].Raw != "" {
+			parts[3] = mapElementReps(seg.Elements[2], d, func(comps []string) []string {
+				if len(comps) == 0 || comps[0] == "" {
+					return comps
+				}
+				out := append([]string(nil), comps...)
+				out[0] = redactNumericPreserveDec(comps[0], d.DecMark)
+				return out
+			})
 		}
 	case "ALC":
 		// Redact free-text/monetary descriptions in elem 5 if any
@@ -173,39 +211,73 @@ func joinEscapedComps(comps []string, d Delimiters) string {
 	return strings.Join(out, string(d.CompSep))
 }
 
-func redactFirstComp(el Element, d Delimiters, prefix string) string {
-	if len(el.Components) == 0 {
-		return maskAlnumPreserveLen(el.Unescaped)
-	}
-	comps := append([]string(nil), el.Components...)
-	if comps[0] != "" {
-		if len(comps[0]) <= len(prefix) {
-			comps[0] = maskAlnumPreserveLen(comps[0])
-		} else {
-			comps[0] = prefix + maskAlnumPreserveLen(comps[0][len(prefix):])
+func mapElementReps(el Element, d Delimiters, fn func(comps []string) []string) string {
+	if len(el.Repetitions) > 0 {
+		sep := d.RepSep
+		if sep == 0 || sep == ' ' {
+			sep = '*'
 		}
+		repOut := make([]string, len(el.Repetitions))
+		for i, rep := range el.Repetitions {
+			repOut[i] = joinEscapedComps(fn(rep), d)
+		}
+		return strings.Join(repOut, string(sep))
 	}
-	return joinEscapedComps(comps, d)
+	if len(el.Components) > 0 {
+		return joinEscapedComps(fn(el.Components), d)
+	}
+	out := fn([]string{el.Unescaped})
+	if len(out) == 0 {
+		return ""
+	}
+	return Escape(out[0], d)
+}
+
+func redactAllCompsFirstMask(el Element, d Delimiters) string {
+	return mapElementReps(el, d, func(comps []string) []string {
+		if len(comps) == 0 || comps[0] == "" {
+			return comps
+		}
+		out := append([]string(nil), comps...)
+		out[0] = maskAlnumPreserveLen(comps[0])
+		return out
+	})
+}
+
+func redactFirstComp(el Element, d Delimiters, prefix string) string {
+	return mapElementReps(el, d, func(comps []string) []string {
+		if len(comps) == 0 || comps[0] == "" {
+			return comps
+		}
+		out := append([]string(nil), comps...)
+		if len(out[0]) <= len(prefix) {
+			out[0] = maskAlnumPreserveLen(out[0])
+		} else {
+			out[0] = prefix + maskAlnumPreserveLen(out[0][len(prefix):])
+		}
+		return out
+	})
 }
 
 func replaceFirstComp(el Element, d Delimiters, newVal string) string {
-	if len(el.Components) == 0 {
-		return Escape(newVal, d)
-	}
-	comps := append([]string(nil), el.Components...)
-	comps[0] = newVal
-	return joinEscapedComps(comps, d)
+	return mapElementReps(el, d, func(comps []string) []string {
+		if len(comps) == 0 {
+			return []string{newVal}
+		}
+		out := append([]string(nil), comps...)
+		out[0] = newVal
+		return out
+	})
 }
 
 func redactAllCompsPreserveLen(el Element, d Delimiters) string {
-	if len(el.Components) == 0 {
-		return maskAlnumPreserveLen(el.Unescaped)
-	}
-	comps := make([]string, len(el.Components))
-	for i, c := range el.Components {
-		comps[i] = maskAlnumPreserveLen(c)
-	}
-	return joinEscapedComps(comps, d)
+	return mapElementReps(el, d, func(comps []string) []string {
+		out := make([]string, len(comps))
+		for i, c := range comps {
+			out[i] = maskAlnumPreserveLen(c)
+		}
+		return out
+	})
 }
 
 func maskAlnumPreserveLen(s string) string {

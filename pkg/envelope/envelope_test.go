@@ -259,3 +259,209 @@ func FuzzParseAndRedact(f *testing.F) {
 		_, _ = Redact(data)
 	})
 }
+
+func TestNIT474FramingAndLexerEdgeCases(t *testing.T) {
+	// 1. UNA[6] == ' ' (no release character active) must preserve spaces verbatim.
+	raw := []byte("UNA:+.  'UNB+UNOA:3+S:14+R:ZZZ+261209:1200+1'UNH+1+ORDERS:D:96A:UN'FTX+AAI+++HELLO WORLD 'UNT+3+1'UNZ+1+1'")
+	ic, err := Parse(raw)
+	if err != nil {
+		t.Fatalf("UNA space release char parse failed: %v", err)
+	}
+	if ic.Delimiters.HasRelChar() {
+		t.Fatalf("expected HasRelChar()=false for UNA[6]==' '")
+	}
+	if got := ic.Messages[0].Segments[1].ElemVal(4); got != "HELLO WORLD " {
+		t.Fatalf("expected %q verbatim, got %q", "HELLO WORLD ", got)
+	}
+	if ic.SenderQual != "14" || ic.ReceiverQual != "ZZZ" {
+		t.Fatalf("expected S002/S003 quals 14/ZZZ, got %q/%q", ic.SenderQual, ic.ReceiverQual)
+	}
+
+	// 2. Omitted UNA + v4 4-component S001 (UNOY:4::6) sets SyntaxVer=="4" and RepSep=='*'.
+	d, _, err := ExtractDelimiters([]byte("UNB+UNOY:4::6+S+R+20261209:1200+1'UNZ+0+1'"))
+	if err != nil {
+		t.Fatalf("ExtractDelimiters v4 failed: %v", err)
+	}
+	if d.SyntaxVer != "4" || d.RepSep != '*' {
+		t.Fatalf("expected SyntaxVer=4 RepSep='*', got ver=%q rep=%q", d.SyntaxVer, d.RepSep)
+	}
+
+	// 3. Delimiter collisions (RepSep colliding with ElemSep, CR/LF delimiter, whitespace/non-alpha tag).
+	for _, bad := range [][]byte{
+		[]byte("UNA:+.*+'UNB+UNOC:4+S+R+20261209:1200+1'UNZ+0+1'"),
+		[]byte("UNA:+.?\n'UNB+UNOC:3+S+R+261209:1200+1'UNZ+0+1'"),
+		[]byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'UNH +1+ORDERS:D:96A:UN'UNT+2+1'UNZ+1+1'"),
+		[]byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'$$$+1'UNZ+0+1'"),
+	} {
+		if _, err := Parse(bad); err == nil {
+			t.Errorf("expected error for malformed framing %q", bad)
+		}
+	}
+
+	// 4. Duplicate/unclosed UNB before UNZ finalizes open interchange so Validate flags ERR_MISSING_UNZ.
+	dupUNB := []byte("UNB+UNOC:3+S1+R1+261209:1200+1'UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNB+UNOC:3+S2+R2+261209:1201+2'UNZ+0+2'")
+	ics, err := ParseAll(dupUNB)
+	if err != nil {
+		t.Fatalf("ParseAll dup UNB failed: %v", err)
+	}
+	if len(ics) != 2 {
+		t.Fatalf("expected 2 interchanges, got %d", len(ics))
+	}
+	issues1 := Validate(ics[0])
+	foundMissingUNZ := false
+	for _, iss := range issues1 {
+		if iss.Code == "ERR_MISSING_UNZ" && iss.CONTRLCode == "44" {
+			foundMissingUNZ = true
+		}
+	}
+	if !foundMissingUNZ {
+		t.Fatalf("expected ERR_MISSING_UNZ (CONTRLCode 44) on first unclosed interchange, got %+v", issues1)
+	}
+}
+
+func TestNIT476ValidationRules(t *testing.T) {
+	// 1. INVOIC header ALC vs MOA+125 imbalance + line ALC separation.
+	invoicBad := []byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'UNH+1+INVOIC:D:96A:UN'BGM+380+I1+9'ALC+C++++FREIGHT'MOA+8:25.00'LIN+1++4006381333931:EN'QTY+47:1:PCE'MOA+203:100.00'UNS+S'MOA+79:100.00'MOA+125:100.00'MOA+176:0.00'MOA+77:100.00'UNT+13+1'UNZ+1+1'")
+	icInv, err := Parse(invoicBad)
+	if err != nil {
+		t.Fatalf("Parse invoicBad: %v", err)
+	}
+	hasImbalance := false
+	for _, iss := range Validate(icInv) {
+		if iss.Code == "WARN_INVOIC_MOA_IMBALANCE" && strings.Contains(iss.Message, "MOA+125") {
+			hasImbalance = true
+		}
+	}
+	if !hasImbalance {
+		t.Fatalf("expected WARN_INVOIC_MOA_IMBALANCE for header ALC vs MOA+125, got %+v", Validate(icInv))
+	}
+
+	// Valid header ALC + MOA+125 = 125.00 must produce 0 issues.
+	invoicGood := []byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'UNH+1+INVOIC:D:96A:UN'BGM+380+I1+9'ALC+C++++FREIGHT'MOA+8:25.00'LIN+1++4006381333931:EN'QTY+47:1:PCE'MOA+203:100.00'UNS+S'MOA+79:100.00'MOA+125:125.00'MOA+176:25.00'MOA+77:150.00'UNT+13+1'UNZ+1+1'")
+	icInvGood, _ := Parse(invoicGood)
+	if iss := Validate(icInvGood); len(iss) != 0 {
+		t.Fatalf("expected 0 issues for valid INVOIC with header ALC, got %+v", iss)
+	}
+
+	// 2. Strict UNOA/UNOB charsets + custom UNA composite without false positive + lowercase raw tag.
+	unoaB := []byte("UNA^|.? 'UNB|UNOA^3|S|R|261209^1200|1'UNH|1|ORDERS^D^96A^UN'FTX|AAI|||HELLO!WORLD'unt|3|1'UNZ|1|1'")
+	icUNOA, err := Parse(unoaB)
+	if err != nil {
+		t.Fatalf("Parse UNOA custom UNA: %v", err)
+	}
+	unoaIss := Validate(icUNOA)
+	charsetViolations := 0
+	for _, iss := range unoaIss {
+		if iss.Code == "ERR_CHARSET_VIOLATION" {
+			charsetViolations++
+		}
+	}
+	if charsetViolations < 2 {
+		t.Fatalf("expected >=2 UNOA violations (Level-B '!' and lowercase 'unt'), got %+v", unoaIss)
+	}
+
+	// Valid UNOA with custom UNA '^' composite sep (on UNOC UNH/UNT) must have 0 ERR_CHARSET_VIOLATION.
+	unoaCustomOK := []byte("UNA^|.? 'UNB|UNOA^3|BUYER^14|SUPPLIER^14|261209^1200|1'UNH|1|ORDERS^D^96A^UN'FTX|AAI|||VALID TEXT 123'UNT|3|1'UNZ|1|1'")
+	icCustomOK, _ := Parse(unoaCustomOK)
+	for _, iss := range Validate(icCustomOK) {
+		if iss.Code == "ERR_CHARSET_VIOLATION" {
+			t.Fatalf("unexpected UNOA false positive on custom UNA composite: %+v", iss)
+		}
+	}
+
+	// UNOB rejects control chars and '$' while allowing lowercase and '!'.
+	unobBad := []byte("UNB+UNOB:3+S+R+261209:1200+1'UNH+1+ORDERS:D:96A:UN'FTX+AAI+++ok! $bad'UNT+3+1'UNZ+1+1'")
+	icUNOB, _ := Parse(unobBad)
+	foundUNOBErr := false
+	for _, iss := range Validate(icUNOB) {
+		if iss.Code == "ERR_CHARSET_VIOLATION" {
+			foundUNOBErr = true
+		}
+	}
+	if !foundUNOBErr {
+		t.Fatalf("expected ERR_CHARSET_VIOLATION for '$' in UNOB")
+	}
+
+	// 3. ISO 6346 category check ('A' invalid) and contiguous format.
+	cdA, err := ComputeISO6346CheckDigit("MSKA123456")
+	if err == nil {
+		if _, err2 := ValidateISO6346("MSKA123456" + string(cdA)); err2 == nil {
+			t.Fatalf("expected error for invalid ISO 6346 category 'A'")
+		}
+	}
+	if _, err := ValidateISO6346("CSQU 305438-3"); err == nil {
+		t.Fatalf("expected error for non-contiguous ISO 6346 container ID")
+	}
+
+	// 4. BAPLIE invalid bay/tier + 40ft bay 002 vs 20ft bay 001 collision.
+	for _, badCoord := range []string{"0000282", "0140200", "0140281"} {
+		if _, err := ParseBayRowTier(badCoord); err == nil {
+			t.Errorf("expected error for invalid BAPLIE coord %q", badCoord)
+		}
+	}
+	baplieOverlap := []byte("UNB+UNOC:3+T+C+261209:1200+1'UNH+1+BAPLIE:D:13B:UN:SMDG31'LOC+147+0020282::5'EQD+CN+CSQU3054383+45G1'LOC+147+0010282::5'EQD+CN+MSCU1234566+22G1'UNT+6+1'UNZ+1+1'")
+	icBap, _ := Parse(baplieOverlap)
+	hasOverlap := false
+	for _, iss := range Validate(icBap) {
+		if iss.Code == "ERR_BAPLIE_CELL_COLLISION" {
+			hasOverlap = true
+		}
+	}
+	if !hasOverlap {
+		t.Fatalf("expected ERR_BAPLIE_CELL_COLLISION for 40ft bay 002 overlapping 20ft bay 001")
+	}
+
+	// 5. Duplicate UNH01 detection.
+	dupMsg := []byte("UNB+UNOC:3+S+R+261209:1200+1'UNH+1+ORDERS:D:96A:UN'BGM+220+P1+9'UNT+3+1'UNH+1+ORDERS:D:96A:UN'BGM+220+P2+9'UNT+3+1'UNZ+2+1'")
+	icDupMsg, _ := Parse(dupMsg)
+	hasDupUNH := false
+	for _, iss := range Validate(icDupMsg) {
+		if iss.Code == "ERR_DUPLICATE_UNH_REF" && iss.CONTRLCode == "26" {
+			hasDupUNH = true
+		}
+	}
+	if !hasDupUNH {
+		t.Fatalf("expected ERR_DUPLICATE_UNH_REF (CONTRLCode 26)")
+	}
+}
+
+func TestNIT478RedactFidelity(t *testing.T) {
+	// Single-line UNOB COM + RFF with C506.1156 + Syntax v4 repeating MOA/FTX + PCD/RTE/CUX rates.
+	raw := []byte("UNA:+.?*'UNB+UNOC:4+REALBUYER:14+REALSUPPLIER:14+20261209:1200+1'UNH+1+ORDERS:D:96A:UN'RFF+ON:PO12345:00010:V2'COM+JOHN.SMITH@EXAMPLE.COM:EM'CUX+2:EUR:4+3:USD:11+1.0854'PCD+3:12.5'RTE+1:45.25'MOA+203:100.00*203:250.50'FTX+AAI+++FIRST NOTE*SECOND NOTE'UNT+9+1'UNZ+1+1'")
+	redacted, err := Redact(raw)
+	if err != nil {
+		t.Fatalf("Redact failed: %v", err)
+	}
+	if bytes.Contains(redacted, []byte("\n")) {
+		t.Fatalf("expected single-line redaction output to preserve single-line offsets, got:\n%s", redacted)
+	}
+	if len(redacted) != len(raw) {
+		t.Fatalf("expected exact byte length %d, got %d:\n%s", len(raw), len(redacted), redacted)
+	}
+	s := string(redacted)
+	if strings.Contains(s, "redacted@example.invalid") || strings.Contains(s, "JOHN.SMITH") {
+		t.Fatalf("unexpected COM redaction value: %s", s)
+	}
+	if !strings.Contains(s, "XXXX.XXXXX@XXXXXXX.XXX:EM") {
+		t.Fatalf("expected uppercase-safe COM mask, got: %s", s)
+	}
+	if !strings.Contains(s, "RFF+ON:XX99999:00010:V2'") {
+		t.Fatalf("expected RFF C506 components 3..5 preserved, got: %s", s)
+	}
+	if !strings.Contains(s, "MOA+203:111.11*203:111.11'") {
+		t.Fatalf("expected Syntax v4 repeating MOA preserved and redacted, got: %s", s)
+	}
+	if !strings.Contains(s, "FTX+AAI+++XXXXX XXXX*XXXXXX XXXX'") {
+		t.Fatalf("expected Syntax v4 repeating FTX preserved and redacted, got: %s", s)
+	}
+	if strings.Contains(s, "1.0854") || strings.Contains(s, "12.5") || strings.Contains(s, "45.25") {
+		t.Fatalf("expected CUX/PCD/RTE numeric rates redacted, got: %s", s)
+	}
+	icRed, err := Parse(redacted)
+	if err != nil {
+		t.Fatalf("Parse(redacted): %v", err)
+	}
+	if iss := Validate(icRed); len(iss) != 0 {
+		t.Fatalf("expected 0 validation errors on redacted output, got %+v", iss)
+	}
+}

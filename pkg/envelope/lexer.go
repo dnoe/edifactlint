@@ -61,7 +61,11 @@ func ExtractDelimiters(raw []byte) (Delimiters, int, error) {
 			s001 := raw[pos+4 : end]
 			if colon := bytes.IndexByte(s001, d.CompSep); colon >= 0 && colon+1 < len(s001) {
 				d.SyntaxID = string(s001[:colon])
-				d.SyntaxVer = string(s001[colon+1:])
+				verPart := s001[colon+1:]
+				if nextColon := bytes.IndexByte(verPart, d.CompSep); nextColon >= 0 {
+					verPart = verPart[:nextColon]
+				}
+				d.SyntaxVer = string(verPart)
 				if d.SyntaxVer == "4" {
 					d.RepSep = '*'
 				}
@@ -74,11 +78,30 @@ func ExtractDelimiters(raw []byte) (Delimiters, int, error) {
 }
 
 func validateDelimiterSet(d Delimiters) error {
+	if d.CompSep == '\r' || d.CompSep == '\n' || d.ElemSep == '\r' || d.ElemSep == '\n' || d.SegTerm == '\r' || d.SegTerm == '\n' {
+		return fmt.Errorf("%w: UNA delimiter cannot be CR or LF", ErrInvalidInterchange)
+	}
 	if d.CompSep == d.ElemSep || d.ElemSep == d.SegTerm || d.CompSep == d.SegTerm {
 		return fmt.Errorf("%w: UNA delimiter collision", ErrInvalidInterchange)
 	}
-	if d.RelChar == d.SegTerm || d.RelChar == d.ElemSep || d.RelChar == d.CompSep {
-		return fmt.Errorf("%w: UNA release char collides with delimiter", ErrInvalidInterchange)
+	if d.HasRelChar() {
+		if d.RelChar == '\r' || d.RelChar == '\n' {
+			return fmt.Errorf("%w: UNA release char cannot be CR or LF", ErrInvalidInterchange)
+		}
+		if d.RelChar == d.SegTerm || d.RelChar == d.ElemSep || d.RelChar == d.CompSep {
+			return fmt.Errorf("%w: UNA release char collides with delimiter", ErrInvalidInterchange)
+		}
+		if d.HasRepSep() && d.RelChar == d.RepSep {
+			return fmt.Errorf("%w: UNA release char collides with repetition separator", ErrInvalidInterchange)
+		}
+	}
+	if d.HasRepSep() {
+		if d.RepSep == '\r' || d.RepSep == '\n' {
+			return fmt.Errorf("%w: UNA repetition separator cannot be CR or LF", ErrInvalidInterchange)
+		}
+		if d.RepSep == d.SegTerm || d.RepSep == d.ElemSep || d.RepSep == d.CompSep {
+			return fmt.Errorf("%w: UNA repetition separator collides with delimiter", ErrInvalidInterchange)
+		}
 	}
 	if d.DecMark != '.' && d.DecMark != ',' {
 		return fmt.Errorf("%w: invalid UNA decimal mark %q", ErrInvalidInterchange, d.DecMark)
@@ -155,6 +178,10 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				if totalSegs+segCountEst > lim.MaxSegments {
 					return nil, fmt.Errorf("%w: segment count exceeds %d", ErrLimitsExceeded, lim.MaxSegments)
 				}
+				if segCountEst > 1 && end-scanPos >= 4 && (raw[scanPos] == 'U' || raw[scanPos] == 'u') && (raw[scanPos+1] == 'N' || raw[scanPos+1] == 'n') && (raw[scanPos+2] == 'B' || raw[scanPos+2] == 'b') && raw[scanPos+3] == d.ElemSep {
+					segCountEst--
+					break
+				}
 				if end-scanPos >= 3 && (raw[scanPos] == 'U' || raw[scanPos] == 'u') && (raw[scanPos+1] == 'N' || raw[scanPos+1] == 'n') && (raw[scanPos+2] == 'Z' || raw[scanPos+2] == 'z') && (end-scanPos == 3 || raw[scanPos+3] == d.ElemSep) {
 					break
 				}
@@ -191,6 +218,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				break
 			}
 
+			segStart := cursor
 			segEnd, ok := scanSegmentEnd(raw, cursor, d)
 			if !ok {
 				return nil, fmt.Errorf("%w: unterminated segment at offset %d", ErrInvalidInterchange, cursor)
@@ -211,6 +239,12 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 			if err != nil {
 				return nil, err
 			}
+			if seg.Tag == "UNB" && ic.UNB.Tag == "UNB" {
+				// Duplicate/new UNB before UNZ: finalize current unclosed interchange and re-parse this UNB as a new interchange.
+				totalSegs--
+				cursor = segStart
+				break
+			}
 			totalElems += elemCount
 			if lim.MaxTotalElems > 0 && totalElems > lim.MaxTotalElems {
 				return nil, fmt.Errorf("%w: total element count exceeds %d", ErrLimitsExceeded, lim.MaxTotalElems)
@@ -225,12 +259,16 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				ic.SyntaxVer = seg.CompVal(1, 1)
 				ic.Delimiters.SyntaxID = ic.SyntaxID
 				ic.Delimiters.SyntaxVer = ic.SyntaxVer
-				if !d.HasUNA && ic.SyntaxVer == "4" {
+				if !d.HasUNA && !d.HasRepSep() && ic.SyntaxVer == "4" {
 					ic.Delimiters.RepSep = '*'
 					d.RepSep = '*'
 				}
 				ic.SenderID = seg.CompVal(2, 0)
+				ic.SenderQual = seg.CompVal(2, 1)
+				ic.SenderRouting = seg.CompVal(2, 2)
 				ic.ReceiverID = seg.CompVal(3, 0)
+				ic.ReceiverQual = seg.CompVal(3, 1)
+				ic.ReceiverRouting = seg.CompVal(3, 2)
 				ic.ControlRef = seg.ElemVal(5)
 			case "UNG":
 				if activeMsg != nil {
@@ -365,6 +403,12 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 // An odd number of immediately preceding d.RelChar bytes escapes d.SegTerm;
 // an even number (including 0, or 2 in "??'") leaves d.SegTerm active.
 func scanSegmentEnd(raw []byte, start int, d Delimiters) (int, bool) {
+	if !d.HasRelChar() {
+		if idx := bytes.IndexByte(raw[start:], d.SegTerm); idx >= 0 {
+			return start + idx, true
+		}
+		return 0, false
+	}
 	relRun := 0
 	for i := start; i < len(raw); i++ {
 		b := raw[i]
@@ -380,6 +424,19 @@ func scanSegmentEnd(raw []byte, start int, d Delimiters) (int, bool) {
 	return 0, false
 }
 
+func isValidSegmentTag(t string) bool {
+	if len(t) != 3 {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		c := t[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) {
+			return false
+		}
+	}
+	return true
+}
+
 func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startOff, endOff int, lim Limits, scratch [][]byte) (Segment, int, [][]byte, error) {
 	rawElems := splitEscapedInto(segBody, d.ElemSep, d.RelChar, scratch[:0])
 	if len(rawElems) == 0 {
@@ -389,13 +446,15 @@ func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startO
 		return Segment{}, 0, rawElems, fmt.Errorf("%w: segment %d exceeds %d elements", ErrLimitsExceeded, segIdx, lim.MaxElemsPerSeg)
 	}
 
-	tag := strings.ToUpper(strings.TrimSpace(string(rawElems[0])))
-	if len(tag) != 3 {
-		return Segment{}, 0, rawElems, fmt.Errorf("%w: invalid segment tag %q", ErrInvalidInterchange, tag)
+	rawTag := string(rawElems[0])
+	if !isValidSegmentTag(rawTag) {
+		return Segment{}, 0, rawElems, fmt.Errorf("%w: invalid segment tag %q", ErrInvalidInterchange, rawTag)
 	}
+	tag := strings.ToUpper(rawTag)
 
 	elems := make([]Element, len(rawElems)-1)
-	useRep := d.RepSep != 0 && d.RepSep != ' '
+	useRep := d.HasRepSep()
+	hasRel := d.HasRelChar()
 
 	for i := 1; i < len(rawElems); i++ {
 		eb := rawElems[i]
@@ -404,7 +463,7 @@ func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startO
 		}
 		rawStr := string(eb)
 		unesc := rawStr
-		if bytes.IndexByte(eb, d.RelChar) >= 0 {
+		if hasRel && bytes.IndexByte(eb, d.RelChar) >= 0 {
 			unesc = UnescapeBytes(eb, d.RelChar)
 		}
 		el := Element{
@@ -443,6 +502,7 @@ func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startO
 
 	return Segment{
 		Tag:         tag,
+		RawTag:      rawTag,
 		Elements:    elems,
 		Raw:         segWithTerm,
 		Index:       segIdx,
@@ -451,8 +511,20 @@ func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startO
 	}, len(elems), rawElems, nil
 }
 
-// splitEscapedInto splits b on sep into dst except when preceded by an odd number of relChar bytes.
+// splitEscapedInto splits b on sep into dst except when preceded by an odd number of active relChar bytes.
 func splitEscapedInto(b []byte, sep, relChar byte, dst [][]byte) [][]byte {
+	if relChar == 0 || relChar == ' ' {
+		start := 0
+		for {
+			idx := bytes.IndexByte(b[start:], sep)
+			if idx < 0 {
+				dst = append(dst, b[start:])
+				return dst
+			}
+			dst = append(dst, b[start:start+idx])
+			start += idx + 1
+		}
+	}
 	start := 0
 	relRun := 0
 	for i := 0; i < len(b); i++ {
@@ -471,14 +543,14 @@ func splitEscapedInto(b []byte, sep, relChar byte, dst [][]byte) [][]byte {
 	return dst
 }
 
-// splitEscaped splits b on sep except when preceded by an odd number of relChar bytes.
+// splitEscaped splits b on sep except when preceded by an odd number of active relChar bytes.
 func splitEscaped(b []byte, sep, relChar byte) [][]byte {
 	return splitEscapedInto(b, sep, relChar, nil)
 }
 
 // UnescapeBytes removes single release-character escapes (odd relChar prefixes) while preserving pairs (?? -> ?).
 func UnescapeBytes(b []byte, relChar byte) string {
-	if bytes.IndexByte(b, relChar) < 0 {
+	if relChar == 0 || relChar == ' ' || bytes.IndexByte(b, relChar) < 0 {
 		return string(b)
 	}
 	var out strings.Builder
@@ -496,11 +568,14 @@ func UnescapeBytes(b []byte, relChar byte) string {
 
 // Escape escapes EDIFACT service characters in s using d.RelChar.
 func Escape(s string, d Delimiters) string {
+	if d.RelChar == ' ' {
+		return s
+	}
 	if d.RelChar == 0 {
 		d.RelChar = '?'
 	}
 	needs := false
-	useRep := d.RepSep != 0 && d.RepSep != ' '
+	useRep := d.HasRepSep()
 	for i := 0; i < len(s); i++ {
 		c := s[i]
 		if c == d.RelChar || c == d.SegTerm || c == d.ElemSep || c == d.CompSep || (useRep && c == d.RepSep) {

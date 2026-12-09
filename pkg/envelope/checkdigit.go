@@ -133,13 +133,15 @@ func ComputeISO6346CheckDigit(prefix10 string) (byte, error) {
 	return byte('0' + cd), nil
 }
 
-// ValidateISO6346 parses and validates an 11-character ISO 6346 container number.
+// ValidateISO6346 parses and validates an 11-character contiguous ISO 6346 container number.
 func ValidateISO6346(code string) (ISO6346Info, error) {
 	clean := strings.ToUpper(strings.TrimSpace(code))
-	clean = strings.ReplaceAll(clean, " ", "")
-	clean = strings.ReplaceAll(clean, "-", "")
 	if len(clean) != 11 {
-		return ISO6346Info{Raw: code}, errors.New("ISO 6346 container number must be 11 characters (4 letters + 6 digits + 1 check digit)")
+		return ISO6346Info{Raw: code}, errors.New("ISO 6346 container number must be 11 contiguous characters (4 letters + 6 digits + 1 check digit)")
+	}
+	cat := clean[3]
+	if cat != 'U' && cat != 'J' && cat != 'Z' && cat != 'R' {
+		return ISO6346Info{Raw: code}, errors.New("ISO 6346 category identifier (4th letter) must be U, J, Z, or R")
 	}
 	expected, err := ComputeISO6346CheckDigit(clean[:10])
 	if err != nil {
@@ -152,7 +154,7 @@ func ValidateISO6346(code string) (ISO6346Info, error) {
 	return ISO6346Info{
 		Raw:                clean,
 		OwnerCode:          clean[:3],
-		Category:           clean[3],
+		Category:           cat,
 		Serial:             clean[4:10],
 		CheckDigit:         actual,
 		ExpectedCheckDigit: expected,

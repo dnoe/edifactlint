@@ -185,8 +185,8 @@ var contrlErrorCodes = map[string]string{
 }
 
 var edifactCharsets = map[string]string{
-	"UNOA": "Level A: Uppercase A-Z, digits 0-9, space, and restricted punctuation (. , - ( ) / = + : ' ? ! \" % & * ; < >). Lowercase letters are syntax errors (CONTRL code 37).",
-	"UNOB": "Level B: Uppercase A-Z, lowercase a-z, digits 0-9, space, and Level A punctuation.",
+	"UNOA": "Level A: Uppercase A-Z, digits 0-9, space, and restricted ISO 9735 Level A punctuation (. , - ( ) / = plus escaped service characters : + ' ?). Lowercase letters and Level B punctuation (! \" % & * ; < >) are syntax errors (CONTRL code 37).",
+	"UNOB": "Level B: Uppercase A-Z, lowercase a-z, digits 0-9, space, Level A punctuation, and Level B punctuation (! \" % & * ; < >). Control characters, bytes >= 0x80, and symbols like # $ @ [ \\ ] ^ _ { | } ~ are syntax errors (CONTRL code 37).",
 	"UNOC": "Level C: ISO/IEC 8859-1 Latin-1 character set (accented European characters supported).",
 	"UNOD": "Level D: ISO/IEC 8859-2 Latin-2 character set (Central/Eastern European characters).",
 	"UNOE": "Level E: ISO/IEC 8859-5 Cyrillic character set.",

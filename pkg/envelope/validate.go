@@ -20,10 +20,43 @@ func isUNOAChar(b byte) bool {
 		return true
 	}
 	switch b {
-	case ' ', '.', ',', '-', '(', ')', '/', '=', '+', ':', '\'', '?', '!', '"', '%', '&', '*', ';', '<', '>':
+	case ' ', '.', ',', '-', '(', ')', '/', '=', '+', ':', '\'', '?':
 		return true
 	}
 	return false
+}
+
+func isUNOBChar(b byte) bool {
+	if isUNOAChar(b) || (b >= 'a' && b <= 'z') {
+		return true
+	}
+	switch b {
+	case '!', '"', '%', '&', '*', ';', '<', '>':
+		return true
+	}
+	return false
+}
+
+func iterElementLeafValues(el Element, fn func(string) bool) {
+	if len(el.Repetitions) > 0 {
+		for _, rep := range el.Repetitions {
+			for _, comp := range rep {
+				if !fn(comp) {
+					return
+				}
+			}
+		}
+		return
+	}
+	if len(el.Components) > 0 {
+		for _, comp := range el.Components {
+			if !fn(comp) {
+				return
+			}
+		}
+		return
+	}
+	fn(el.Unescaped)
 }
 
 // Validate runs full ISO 9735 envelope, charset, check-digit, CPS DAG, and BAPLIE stowage checks.
@@ -70,27 +103,93 @@ func Validate(ic *Interchange) []Issue {
 		})
 	}
 
-	// 2. UNOA charset validation on element values
-	if synID == "UNOA" {
+	// 2. UNOA / UNOB charset validation on raw segment tags and leaf component values
+	if synID == "UNOA" || synID == "UNOB" {
+		checkFn := isUNOAChar
+		lvlName := "UNOA level-A"
+		if synID == "UNOB" {
+			checkFn = isUNOBChar
+			lvlName = "UNOB level-B"
+		}
+		curMsgRef := ""
 		for _, seg := range ic.Segments {
-			for ei, el := range seg.Elements {
-				val := el.Unescaped
-				for bi := 0; bi < len(val); bi++ {
-					if !isUNOAChar(val[bi]) {
+			if seg.Tag == "UNH" {
+				curMsgRef = seg.ElemVal(1)
+			}
+			pos := seg.MsgPos
+			mRef := curMsgRef
+			if pos == 0 {
+				pos = seg.Index
+				mRef = ""
+			}
+			if seg.RawTag != "" {
+				for bi := 0; bi < len(seg.RawTag); bi++ {
+					if !checkFn(seg.RawTag[bi]) {
 						issues = append(issues, Issue{
 							Severity:   "error",
 							Code:       "ERR_CHARSET_VIOLATION",
-							Message:    fmt.Sprintf("UNOA level-A character violation in %s element %d (%q)", seg.Tag, ei+1, val),
+							Message:    fmt.Sprintf("%s character violation in segment tag %q", lvlName, seg.RawTag),
 							SegmentTag: seg.Tag,
-							SegmentPos: seg.MsgPos,
-							ElementPos: ei + 1,
+							SegmentPos: pos,
 							CONTRLCode: "37",
-							BadValue:   val,
+							MessageRef: mRef,
+							BadValue:   seg.RawTag,
 						})
 						break
 					}
 				}
 			}
+			for ei, el := range seg.Elements {
+				badVal := ""
+				iterElementLeafValues(el, func(val string) bool {
+					for bi := 0; bi < len(val); bi++ {
+						if !checkFn(val[bi]) {
+							badVal = val
+							return false
+						}
+					}
+					return true
+				})
+				if badVal != "" {
+					issues = append(issues, Issue{
+						Severity:   "error",
+						Code:       "ERR_CHARSET_VIOLATION",
+						Message:    fmt.Sprintf("%s character violation in %s element %d (%q)", lvlName, seg.Tag, ei+1, badVal),
+						SegmentTag: seg.Tag,
+						SegmentPos: pos,
+						ElementPos: ei + 1,
+						CONTRLCode: "37",
+						MessageRef: mRef,
+						BadValue:   badVal,
+					})
+				}
+			}
+			if seg.Tag == "UNT" || seg.Tag == "UNE" || seg.Tag == "UNZ" {
+				curMsgRef = ""
+			}
+		}
+	}
+
+	// Check duplicate UNH01 message reference numbers within the interchange
+	seenMsgRefs := make(map[string]bool)
+	for _, m := range ic.AllMessages() {
+		if m.MsgRef == "" {
+			continue
+		}
+		if seenMsgRefs[m.MsgRef] {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_DUPLICATE_UNH_REF",
+				Message:    fmt.Sprintf("duplicate UNH01 message reference %q in interchange", m.MsgRef),
+				SegmentTag: "UNH",
+				SegmentPos: 1,
+				ElementPos: 1,
+				CONTRLCode: "26",
+				MessageRef: m.MsgRef,
+				BadValue:   m.MsgRef,
+			})
+		} else {
+			seenMsgRefs[m.MsgRef] = true
 		}
 	}
 
@@ -103,7 +202,7 @@ func Validate(ic *Interchange) []Issue {
 				Message:    fmt.Sprintf("functional group %q missing UNE trailer", grp.GroupRef),
 				SegmentTag: "UNG",
 				SegmentPos: grp.UNG.Index,
-				CONTRLCode: "13",
+				CONTRLCode: "44",
 			})
 		} else {
 			uneRef := grp.UNE.ElemVal(2)
@@ -115,7 +214,7 @@ func Validate(ic *Interchange) []Issue {
 					SegmentTag: "UNE",
 					SegmentPos: grp.UNE.Index,
 					ElementPos: 2,
-					CONTRLCode: "12",
+					CONTRLCode: "29",
 					BadValue:   uneRef,
 				})
 			}
@@ -151,7 +250,7 @@ func Validate(ic *Interchange) []Issue {
 			Message:    "interchange missing UNZ trailer",
 			SegmentTag: "UNB",
 			SegmentPos: ic.UNB.Index,
-			CONTRLCode: "13",
+			CONTRLCode: "44",
 		})
 	} else {
 		unzRef := ic.UNZ.ElemVal(2)
@@ -163,7 +262,7 @@ func Validate(ic *Interchange) []Issue {
 				SegmentTag: "UNZ",
 				SegmentPos: ic.UNZ.Index,
 				ElementPos: 2,
-				CONTRLCode: "12",
+				CONTRLCode: "29",
 				BadValue:   unzRef,
 			})
 		}
@@ -222,7 +321,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 			Message:    fmt.Sprintf("message %q missing UNT trailer", msg.MsgRef),
 			SegmentTag: "UNH",
 			SegmentPos: 1,
-			CONTRLCode: "13",
+			CONTRLCode: "44",
 			MessageRef: msg.MsgRef,
 		})
 	} else {
@@ -235,7 +334,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				SegmentTag: "UNT",
 				SegmentPos: msg.UNT.MsgPos,
 				ElementPos: 2,
-				CONTRLCode: "12",
+				CONTRLCode: "29",
 				MessageRef: msg.MsgRef,
 				BadValue:   untRef,
 			})
@@ -264,7 +363,10 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 	var hasVGM bool
 	var vgmPositive bool
 	var vgmSegPos int
-	var baplieCells = make(map[string]int)
+	type baplieKey struct {
+		bay, row, tier int
+	}
+	baplieCells := make(map[baplieKey]int)
 
 	// INVOIC reconciliation accumulators (int64 minor units, scale=2)
 	var lineNetSum int64
@@ -272,6 +374,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 	var alcNetDelta int64
 	var moa79, moa125, moa176, moa77 int64
 	var hasMoa79, hasMoa125, hasMoa176, hasMoa77 bool
+	var seenLIN bool
 	var inSummary bool
 	var curALCType string
 
@@ -298,6 +401,8 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				})
 			}
 		case "LIN":
+			seenLIN = true
+			curALCType = ""
 			linCount++
 			gtin := seg.CompVal(3, 0)
 			gtinQual := strings.ToUpper(seg.CompVal(3, 1))
@@ -382,21 +487,43 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 							MessageRef:   msg.MsgRef,
 							BadValue:     coord,
 						})
-					} else if prevPos, exists := baplieCells[brt.Raw]; exists {
-						issues = append(issues, Issue{
-							Severity:     "error",
-							Code:         "ERR_BAPLIE_CELL_COLLISION",
-							Message:      fmt.Sprintf("duplicate BAPLIE LOC+147 stowage coordinate %s (previously occupied at segment %d)", brt.Raw, prevPos),
-							SegmentTag:   "LOC",
-							SegmentPos:   seg.MsgPos,
-							ElementPos:   2,
-							ComponentPos: 1,
-							CONTRLCode:   "12",
-							MessageRef:   msg.MsgRef,
-							BadValue:     coord,
-						})
 					} else {
-						baplieCells[brt.Raw] = seg.MsgPos
+						bayNum, _ := strconv.Atoi(brt.Bay)
+						rowNum, _ := strconv.Atoi(brt.Row)
+						tierNum, _ := strconv.Atoi(brt.Tier)
+						occupied := []baplieKey{{bay: bayNum, row: rowNum, tier: tierNum}}
+						if bayNum%2 == 0 {
+							// 40ft even bay spans adjacent odd 20ft bays (B-1 and B+1).
+							occupied = append(occupied,
+								baplieKey{bay: bayNum - 1, row: rowNum, tier: tierNum},
+								baplieKey{bay: bayNum + 1, row: rowNum, tier: tierNum},
+							)
+						}
+						prevPos := 0
+						for _, k := range occupied {
+							if p, exists := baplieCells[k]; exists {
+								prevPos = p
+								break
+							}
+						}
+						if prevPos > 0 {
+							issues = append(issues, Issue{
+								Severity:     "error",
+								Code:         "ERR_BAPLIE_CELL_COLLISION",
+								Message:      fmt.Sprintf("BAPLIE LOC+147 stowage coordinate %s collides with occupied cell at segment %d", brt.Raw, prevPos),
+								SegmentTag:   "LOC",
+								SegmentPos:   seg.MsgPos,
+								ElementPos:   2,
+								ComponentPos: 1,
+								CONTRLCode:   "12",
+								MessageRef:   msg.MsgRef,
+								BadValue:     coord,
+							})
+						} else {
+							for _, k := range occupied {
+								baplieCells[k] = seg.MsgPos
+							}
+						}
 					}
 				}
 			}
@@ -430,9 +557,9 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 						if qual == "203" {
 							lineNetSum += amt
 							hasLineNet = true
-						} else if qual == "8" && curALCType == "C" {
+						} else if qual == "8" && !seenLIN && curALCType == "C" {
 							alcNetDelta += amt
-						} else if qual == "8" && curALCType == "A" {
+						} else if qual == "8" && !seenLIN && curALCType == "A" {
 							alcNetDelta -= amt
 						}
 					} else {
@@ -510,6 +637,21 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				})
 			}
 		}
+		if hasMoa125 {
+			diff125 := expectedTaxable - moa125
+			if diff125 < 0 {
+				diff125 = -diff125
+			}
+			if diff125 > 1 {
+				issues = append(issues, Issue{
+					Severity:   "warning",
+					Code:       "WARN_INVOIC_MOA_IMBALANCE",
+					Message:    fmt.Sprintf("INVOIC MOA+125 (%s) != sum(MOA+203) + header ALC (%s)", FormatDecimalInt64(moa125, decMark, 2), FormatDecimalInt64(expectedTaxable, decMark, 2)),
+					SegmentTag: "MOA",
+					MessageRef: msg.MsgRef,
+				})
+			}
+		}
 		if hasMoa125 && hasMoa176 && hasMoa77 {
 			diff := (moa125 + moa176) - moa77
 			if diff < 0 {
@@ -524,7 +666,6 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 					MessageRef: msg.MsgRef,
 				})
 			}
-			_ = expectedTaxable
 		}
 	}
 
@@ -779,7 +920,14 @@ func ParseBayRowTier(coord string) (BayRowTier, error) {
 	default:
 		return BayRowTier{}, fmt.Errorf("invalid ISO 9711 stowage coordinate %q: expected 6 (2.2) or 7 (3.1) digits", coord)
 	}
+	bayNum, _ := strconv.Atoi(brt.Bay)
+	if bayNum <= 0 {
+		return BayRowTier{}, fmt.Errorf("invalid ISO 9711 stowage coordinate %q: bay must be > 00", coord)
+	}
 	tierNum, _ := strconv.Atoi(brt.Tier)
+	if tierNum <= 0 || tierNum%2 != 0 {
+		return BayRowTier{}, fmt.Errorf("invalid ISO 9711 stowage coordinate %q: tier must be even and > 00", coord)
+	}
 	if tierNum >= 80 {
 		brt.Hold = "deck"
 	} else {

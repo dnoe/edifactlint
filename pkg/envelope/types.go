@@ -42,6 +42,16 @@ type Delimiters struct {
 	SyntaxVer string `json:"syntax_ver,omitempty"`
 }
 
+// HasRelChar reports whether a release/escape character is active (not 0 or space ' ').
+func (d Delimiters) HasRelChar() bool {
+	return d.RelChar != 0 && d.RelChar != ' '
+}
+
+// HasRepSep reports whether a repeating-element separator is active (not 0 or space ' ').
+func (d Delimiters) HasRepSep() bool {
+	return d.RepSep != 0 && d.RepSep != ' '
+}
+
 // DefaultDelimiters returns standard ISO 9735 Level A/B/C defaults (UNA:+.? ').
 func DefaultDelimiters() Delimiters {
 	return Delimiters{
@@ -107,6 +117,7 @@ func (e Element) Rep(r, c int) string {
 // Segment represents one parsed EDIFACT segment.
 type Segment struct {
 	Tag         string    `json:"tag"`
+	RawTag      string    `json:"-"`
 	Elements    []Element `json:"elements,omitempty"`
 	Raw         []byte    `json:"-"`
 	Index       int       `json:"index"`        // 1-based segment index in interchange (excluding UNA)
@@ -162,19 +173,23 @@ type FunctionalGroup struct {
 
 // Interchange represents a single UNA/UNB..UNZ interchange.
 type Interchange struct {
-	Delimiters Delimiters        `json:"delimiters"`
-	UNARaw     []byte            `json:"-"`
-	UNB        Segment           `json:"unb"`
-	UNZ        *Segment          `json:"unz,omitempty"`
-	SenderID   string            `json:"sender_id"`
-	ReceiverID string            `json:"receiver_id"`
-	ControlRef string            `json:"control_ref"`
-	SyntaxID   string            `json:"syntax_id"`
-	SyntaxVer  string            `json:"syntax_ver"`
-	Groups     []FunctionalGroup `json:"groups,omitempty"`
-	Messages   []Message         `json:"messages,omitempty"` // Top-level messages when UNG is absent (or all messages flattened via AllMessages)
-	Segments   []Segment         `json:"-"`
-	Raw        []byte            `json:"-"`
+	Delimiters      Delimiters        `json:"delimiters"`
+	UNARaw          []byte            `json:"-"`
+	UNB             Segment           `json:"unb"`
+	UNZ             *Segment          `json:"unz,omitempty"`
+	SenderID        string            `json:"sender_id"`
+	SenderQual      string            `json:"sender_qual,omitempty"`
+	SenderRouting   string            `json:"sender_routing,omitempty"`
+	ReceiverID      string            `json:"receiver_id"`
+	ReceiverQual    string            `json:"receiver_qual,omitempty"`
+	ReceiverRouting string            `json:"receiver_routing,omitempty"`
+	ControlRef      string            `json:"control_ref"`
+	SyntaxID        string            `json:"syntax_id"`
+	SyntaxVer       string            `json:"syntax_ver"`
+	Groups          []FunctionalGroup `json:"groups,omitempty"`
+	Messages        []Message         `json:"messages,omitempty"` // Top-level messages when UNG is absent (or all messages flattened via AllMessages)
+	Segments        []Segment         `json:"-"`
+	Raw             []byte            `json:"-"`
 }
 
 // AllMessages returns all messages in the interchange in stream order.
