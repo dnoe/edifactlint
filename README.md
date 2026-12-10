@@ -2,6 +2,8 @@
 
 Zero-dependency UN/EDIFACT diagnostic CLI, Go envelope kernel (`pkg/envelope`), PII/price/rate redactor, local stdio MCP server, and open-source golden protocol conformance suite (`conformance` + `edifactconform`).
 
+**[edifacthook.dev](https://edifacthook.dev)** (Live Loopback Inspector) · **[Protocol Docs](https://edifacthook.dev/docs)** · **[LLMs.txt](https://edifacthook.dev/llms.txt)**
+
 ## Install
 
 ```bash
@@ -64,6 +66,16 @@ edifactconform --profile all --strict-billing
 ```bash
 edifactconform --base-url http://127.0.0.1:8080 --api-key "$EDIFACTHOOK_API_KEY" --profile all --require-auth --strict-billing
 ```
+
+## Protocol Reference Guides (`edifacthook.dev/docs`)
+
+- [UN/EDIFACT `CONTRL` (`UCI` / `UCM` / `UCS`) Error Codes](https://edifacthook.dev/docs/edifact-contrl-uci-ucm-ucs-error-codes)
+- [`UNA` Service String & `?` Release-Character Escaping](https://edifacthook.dev/docs/edifact-una-service-string-and-release-character-escaping)
+- [EDIFACT `DESADV` `CPS` Packing Hierarchy & GS1 SSCC-18](https://edifacthook.dev/docs/edifact-desadv-cps-packing-hierarchy-sscc-18)
+- [EDIFACT `INVOIC` `MOA`, `TAX` & `ALC` VAT Reconciliation](https://edifacthook.dev/docs/edifact-invoic-moa-tax-alc-vat-reconciliation)
+- [ISO 6346 Container Check Digit (`CODECO` & `BAPLIE`)](https://edifacthook.dev/docs/iso-6346-container-number-check-digit-codeco-baplie)
+- [Ocean Container `CODECO`, `COARRI`, `BAPLIE` & DCSA JSON Pipeline](https://edifacthook.dev/docs/ocean-container-codeco-coarri-baplie-dcsa-pipeline)
+- [Complete UN/EDIFACT Docs Index](https://edifacthook.dev/docs) · [LLMs.txt](https://edifacthook.dev/llms.txt)
 
 ## Exit Codes (`edifactlint`)
 
