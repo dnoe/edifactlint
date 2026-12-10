@@ -69,6 +69,7 @@ edifactconform --base-url http://127.0.0.1:8080 --api-key "$EDIFACTHOOK_API_KEY"
 
 ## Protocol Reference Guides (`edifacthook.dev/docs`)
 
+- [Headless UN/EDIFACT API vs. Orderful, EdiNation & VANs](https://edifacthook.dev/docs/headless-edifact-api-vs-orderful-edination-vans)
 - [UN/EDIFACT `CONTRL` (`UCI` / `UCM` / `UCS`) Error Codes](https://edifacthook.dev/docs/edifact-contrl-uci-ucm-ucs-error-codes)
 - [`UNA` Service String & `?` Release-Character Escaping](https://edifacthook.dev/docs/edifact-una-service-string-and-release-character-escaping)
 - [EDIFACT `DESADV` `CPS` Packing Hierarchy & GS1 SSCC-18](https://edifacthook.dev/docs/edifact-desadv-cps-packing-hierarchy-sscc-18)
@@ -76,6 +77,14 @@ edifactconform --base-url http://127.0.0.1:8080 --api-key "$EDIFACTHOOK_API_KEY"
 - [ISO 6346 Container Check Digit (`CODECO` & `BAPLIE`)](https://edifacthook.dev/docs/iso-6346-container-number-check-digit-codeco-baplie)
 - [Ocean Container `CODECO`, `COARRI`, `BAPLIE` & DCSA JSON Pipeline](https://edifacthook.dev/docs/ocean-container-codeco-coarri-baplie-dcsa-pipeline)
 - [Complete UN/EDIFACT Docs Index](https://edifacthook.dev/docs) · [LLMs.txt](https://edifacthook.dev/llms.txt)
+
+## Free Local CLI (`edifactlint`) vs. Hosted API (`edifacthook.dev`)
+
+| Capability | `edifactlint` (MIT CLI / MCP, `$0`) | `edifacthook.dev` Hosted API |
+| --- | --- | --- |
+| Best for | Offline ISO 9735 linting, CPS/BAPLIE ASCII trees, `CONTRL` lookup, PII/price redaction & `edifactlint mcp` | Production EANCOM / SMDG / DCSA JSON translation, `CONTRL`/`APERAK` Ack generation & SMTP intake |
+| Hosted Capabilities | Envelope, check-digit & local tree validation only | Strict Domain & DCSA JSON (`/v1/parse`), deterministic EDIFACT `/v1/generate`, standalone `/v1/ack`, `@in.edifacthook.dev` HMAC webhooks |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 units/mo); `$9/mo` (`$90/yr`) Metered Pro (1,500 incl + `$0.008 -> $0.004 -> $0.0015`); `$0/yr` SaaS/OEM embedding |
 
 ## Exit Codes (`edifactlint`)
 
