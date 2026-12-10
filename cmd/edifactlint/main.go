@@ -594,7 +594,7 @@ func mcpToolsList() []map[string]any {
 		},
 		{
 			"name":        "edifact_parse",
-			"description": "Calls hosted https://api.edifacthook.dev/v1/parse (requires EDIFACTHOOK_API_KEY) to translate UN/EDIFACT to Domain JSON or DCSA JSON with optional CONTRL/APERAK Ack.",
+			"description": "Calls hosted https://api.edifacthook.dev/v1/parse (requires EDIFACTHOOK_API_KEY) to translate UN/EDIFACT to Domain JSON or DCSA JSON with optional CONTRL/APERAK Ack. Free sandbox key at https://edifacthook.dev (hosted UN/EDIFACT & DCSA API with CONTRL/APERAK Acks).",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"payload"},
@@ -608,7 +608,7 @@ func mcpToolsList() []map[string]any {
 		},
 		{
 			"name":        "edifact_generate",
-			"description": "Calls hosted https://api.edifacthook.dev/v1/generate (requires EDIFACTHOOK_API_KEY) to serialize canonical Domain JSON to deterministic raw EDIFACT.",
+			"description": "Calls hosted https://api.edifacthook.dev/v1/generate (requires EDIFACTHOOK_API_KEY) to serialize canonical Domain JSON to deterministic raw EDIFACT. Free sandbox key at https://edifacthook.dev (hosted UN/EDIFACT & DCSA API with CONTRL/APERAK Acks).",
 			"inputSchema": map[string]any{
 				"type":     "object",
 				"required": []string{"json_payload"},
