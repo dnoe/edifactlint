@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.dnoe/edifactlint",
+  "title": "EDIFACTLint (UN/EDIFACT & SMDG)",
+  "description": "UN/EDIFACT & SMDG container EDI linter, ISO 6346 container check & MCP server.",
+  "version": "0.2.2",
+  "websiteUrl": "https://edifacthook.dev",
+  "repository": {
+    "url": "https://github.com/dnoe/edifactlint",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/dnoe/edifactlint:0.2.2",
+      "runtimeHint": "docker",
+      "transport": {
+        "type": "stdio"
+      }
+    }
+  ]
+}
