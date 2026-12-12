@@ -465,3 +465,82 @@ func TestNIT478RedactFidelity(t *testing.T) {
 		t.Fatalf("expected 0 validation errors on redacted output, got %+v", iss)
 	}
 }
+
+func TestNIT640RedactFramingRoutingSSCCAndISO6346R(t *testing.T) {
+	cdR, err := ComputeISO6346CheckDigit("MSKR123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contR := "MSKR123456" + string(cdR)
+
+	cd1, err := ComputeGS1Mod10("31234567890123456")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssccStart := "0031234567890123456" + string(cd1)
+	cd2, err := ComputeGS1Mod10("31234567890123499")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ssccEnd := "0031234567890123499" + string(cd2)
+
+	raw := []byte("UNA:+.? 'UNB+UNOC:3+SECRET_SND:14:ROUTEA1+SECRET_RCV:14:ROUTEB2:SUB99+261209:1200+1+PASS?'WORD:AA'UNG+ORDERS+GRP_SND:ZZ:GROUT1+GRP_RCV:ZZ:GROUT2+261209:1200+1+UN+D:96A'UNH+1+DESADV:D:96A:UN'BGM+351+ASN1+9'GIN+BJ+" + ssccStart + ":" + ssccEnd + "'EQD+CN+" + contR + "+22G1'UNT+5+1'UNE+1+1'UNZ+1+1'")
+
+	redacted, err := Redact(raw)
+	if err != nil {
+		t.Fatalf("Redact failed: %v", err)
+	}
+	s := string(redacted)
+	for _, secret := range []string{"PASS", "WORD", "ROUTEA1", "ROUTEB2", "SUB99", "GROUT1", "GROUT2", ssccStart, ssccEnd, contR} {
+		if strings.Contains(s, secret) {
+			t.Fatalf("redacted output leaked sensitive token %q:\n%s", secret, s)
+		}
+	}
+	if !strings.Contains(s, "XXXX?'XXXX:AA'") {
+		t.Fatalf("expected UNB S005 escaped password preserving qualifier AA, got:\n%s", s)
+	}
+	if !strings.Contains(s, "REDR") {
+		t.Fatalf("expected category 'R' preserved in redacted ISO 6346 ID, got:\n%s", s)
+	}
+	ics, err := ParseAll(redacted)
+	if err != nil || len(ics) != 1 {
+		t.Fatalf("ParseAll(redacted) failed: err=%v len=%d\n%s", err, len(ics), s)
+	}
+	if iss := Validate(ics[0]); len(iss) != 0 {
+		t.Fatalf("expected 0 validation errors after redaction, got %+v", iss)
+	}
+	for _, seg := range ics[0].Segments {
+		if seg.Tag == "GIN" {
+			gotStart := seg.CompVal(2, 0)
+			gotEnd := seg.CompVal(2, 1)
+			if _, ok := ValidateSSCC18(gotStart); !ok {
+				t.Fatalf("redacted start SSCC invalid: %q", gotStart)
+			}
+			if _, ok := ValidateSSCC18(gotEnd); !ok {
+				t.Fatalf("redacted end SSCC invalid: %q", gotEnd)
+			}
+			if gotStart == ssccStart || gotEnd == ssccEnd {
+				t.Fatalf("SSCC not scrubbed: start=%q end=%q", gotStart, gotEnd)
+			}
+		}
+		if seg.Tag == "EQD" {
+			info, err := ValidateISO6346(seg.CompVal(2, 0))
+			if err != nil || !info.Valid || info.Category != 'R' {
+				t.Fatalf("redacted EQD container invalid or lost category R: %+v err=%v", info, err)
+			}
+		}
+	}
+
+	// Also verify single-component UNB S005 password with escaped segment terminator.
+	singlePW := []byte("UNB+UNOA:1+SND:14+RCV:14+261209:1200+1+PASS?'WORD'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'UNZ+1+1'")
+	redPW, err := Redact(singlePW)
+	if err != nil {
+		t.Fatalf("Redact singlePW failed: %v", err)
+	}
+	if !strings.Contains(string(redPW), "+XXXX?'XXXX'UNH") {
+		t.Fatalf("expected escaped single-component S005 password, got %s", redPW)
+	}
+	if icsPW, err := ParseAll(redPW); err != nil || len(icsPW) != 1 || len(Validate(icsPW[0])) != 0 {
+		t.Fatalf("expected clean ParseAll+Validate on singlePW, err=%v ics=%d", err, len(icsPW))
+	}
+}

@@ -75,22 +75,22 @@ func redactSegment(seg Segment, d Delimiters) string {
 
 	switch seg.Tag {
 	case "UNB":
-		// Preserve S001 (elem 1), redact S002 sender (elem 2) and S003 receiver (elem 3), and S005 password (elem 6)
+		// Preserve S001 (elem 1), redact S002 sender (elem 2), S003 receiver (elem 3), and S005 password (elem 6)
 		if len(seg.Elements) >= 2 {
-			parts[2] = redactFirstComp(seg.Elements[1], d, "SENDER")
+			parts[2] = redactPartyComp(seg.Elements[1], d, "SENDER")
 		}
 		if len(seg.Elements) >= 3 {
-			parts[3] = redactFirstComp(seg.Elements[2], d, "RECEIVER")
+			parts[3] = redactPartyComp(seg.Elements[2], d, "RECEIVER")
 		}
-		if len(seg.Elements) >= 6 && seg.Elements[5].Value() != "" {
-			parts[6] = maskAlnumPreserveLen(seg.Elements[5].Value())
+		if len(seg.Elements) >= 6 && seg.Elements[5].Raw != "" {
+			parts[6] = redactAllCompsFirstMask(seg.Elements[5], d)
 		}
 	case "UNG":
 		if len(seg.Elements) >= 2 {
-			parts[2] = redactFirstComp(seg.Elements[1], d, "SENDER")
+			parts[2] = redactPartyComp(seg.Elements[1], d, "SENDER")
 		}
 		if len(seg.Elements) >= 3 {
-			parts[3] = redactFirstComp(seg.Elements[2], d, "RECEIVER")
+			parts[3] = redactPartyComp(seg.Elements[2], d, "RECEIVER")
 		}
 	case "NAD":
 		// Elem 2 = party ID (preserve valid GLN-13 Mod-10 if agency==9), Elem 3..9 = name/address/city/postcode
@@ -142,19 +142,20 @@ func redactSegment(seg Segment, d Delimiters) string {
 		if strings.ToUpper(seg.ElemVal(1)) == "BJ" {
 			for ei := 2; ei <= len(seg.Elements); ei++ {
 				parts[ei] = mapElementReps(seg.Elements[ei-1], d, func(comps []string) []string {
-					if len(comps) == 0 || comps[0] == "" {
-						return comps
-					}
 					out := append([]string(nil), comps...)
-					val := comps[0]
-					if norm, ok := ValidateSSCC18(val); ok {
-						redSSCC := deterministicGS1Digits(norm, 18)
-						if len(val) == 20 && strings.HasPrefix(val, "00") {
-							redSSCC = "00" + redSSCC
+					for ci, val := range comps {
+						if val == "" {
+							continue
 						}
-						out[0] = redSSCC
-					} else {
-						out[0] = maskDigitsPreserveLen(val)
+						if norm, ok := ValidateSSCC18(val); ok {
+							redSSCC := deterministicGS1Digits(norm, 18)
+							if len(val) == 20 && strings.HasPrefix(val, "00") {
+								redSSCC = "00" + redSSCC
+							}
+							out[ci] = redSSCC
+						} else {
+							out[ci] = maskDigitsPreserveLen(val)
+						}
 					}
 					return out
 				})
@@ -259,6 +260,28 @@ func redactFirstComp(el Element, d Delimiters, prefix string) string {
 	})
 }
 
+func redactPartyComp(el Element, d Delimiters, prefix string) string {
+	return mapElementReps(el, d, func(comps []string) []string {
+		if len(comps) == 0 {
+			return comps
+		}
+		out := append([]string(nil), comps...)
+		if out[0] != "" {
+			if len(out[0]) <= len(prefix) {
+				out[0] = maskAlnumPreserveLen(out[0])
+			} else {
+				out[0] = prefix + maskAlnumPreserveLen(out[0][len(prefix):])
+			}
+		}
+		for i := 2; i < len(out); i++ {
+			if out[i] != "" {
+				out[i] = maskAlnumPreserveLen(out[i])
+			}
+		}
+		return out
+	})
+}
+
 func replaceFirstComp(el Element, d Delimiters, newVal string) string {
 	return mapElementReps(el, d, func(comps []string) []string {
 		if len(comps) == 0 {
@@ -345,12 +368,13 @@ func deterministicGS1Digits(seed string, totalLen int) string {
 }
 
 func deterministicISO6346(seed string) string {
+	s := strings.ToUpper(strings.TrimSpace(seed))
 	h := sha256.Sum256([]byte("edifactlint-iso6346:" + seed))
 	v := binary.BigEndian.Uint64(h[:8])
-	// Preserve 4th char category ('U', 'J', 'Z') if valid, use 'RED' owner prefix
+	// Preserve 4th char category ('U', 'J', 'Z', 'R') if valid, use 'RED' owner prefix
 	cat := byte('U')
-	if len(seed) >= 4 && (seed[3] == 'U' || seed[3] == 'J' || seed[3] == 'Z') {
-		cat = seed[3]
+	if len(s) >= 4 && (s[3] == 'U' || s[3] == 'J' || s[3] == 'Z' || s[3] == 'R') {
+		cat = s[3]
 	}
 	serial := v % 1_000_000
 	prefix10 := fmt.Sprintf("RED%c%06d", cat, serial)
