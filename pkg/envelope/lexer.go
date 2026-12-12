@@ -225,7 +225,40 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 		segIndex := 0
 		var activeGroup *FunctionalGroup
 		var activeMsg *Message
-		var scratchElems [][]byte
+		activeMsgStart := -1
+		activeMsgSegCount := 0
+		type msgSegSpan struct {
+			groupIdx int
+			msgIdx   int
+			start    int
+			end      int
+		}
+		var msgSpans []msgSegSpan
+		flushActiveMsg := func(endSegIdx int) {
+			if activeMsg == nil {
+				return
+			}
+			var gIdx, mIdx int
+			if activeGroup != nil {
+				gIdx = len(ic.Groups)
+				mIdx = len(activeGroup.Messages)
+				activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
+			} else {
+				gIdx = -1
+				mIdx = len(ic.Messages)
+				ic.Messages = append(ic.Messages, *activeMsg)
+			}
+			msgSpans = append(msgSpans, msgSegSpan{
+				groupIdx: gIdx,
+				msgIdx:   mIdx,
+				start:    activeMsgStart,
+				end:      endSegIdx,
+			})
+			activeMsg = nil
+			activeMsgStart = -1
+			activeMsgSegCount = 0
+		}
+		var scratch parseScratch
 
 		for cursor < len(raw) {
 			for cursor < len(raw) && (raw[cursor] == '\r' || raw[cursor] == '\n' || raw[cursor] == ' ' || raw[cursor] == '\t') {
@@ -252,7 +285,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 
 			var seg Segment
 			var elemCount int
-			seg, elemCount, scratchElems, err = parseSegmentBytes(segRaw, segWithTerm, d, segIndex, cursor, fullEnd, lim, scratchElems)
+			seg, elemCount, err = parseSegmentBytes(segRaw, segWithTerm, d, segIndex, cursor, fullEnd, lim, &scratch)
 			if err != nil {
 				return nil, err
 			}
@@ -291,14 +324,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				ic.ReceiverRouting = seg.CompVal(3, 2)
 				ic.ControlRef = seg.ElemVal(5)
 			case "UNG":
-				if activeMsg != nil {
-					if activeGroup != nil {
-						activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
-					} else {
-						ic.Messages = append(ic.Messages, *activeMsg)
-					}
-					activeMsg = nil
-				}
+				flushActiveMsg(len(ic.Segments) - 1)
 				if activeGroup != nil {
 					ic.Groups = append(ic.Groups, *activeGroup)
 				}
@@ -308,16 +334,12 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 					GroupRef: seg.ElemVal(5),
 				}
 			case "UNH":
-				if activeMsg != nil {
-					if activeGroup != nil {
-						activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
-					} else {
-						ic.Messages = append(ic.Messages, *activeMsg)
-					}
-				}
+				flushActiveMsg(len(ic.Segments) - 1)
 				seg.MsgPos = 1
 				// Replace appended envelope copy's MsgPos
 				ic.Segments[len(ic.Segments)-1].MsgPos = 1
+				activeMsgStart = len(ic.Segments) - 1
+				activeMsgSegCount = 1
 				msg := Message{
 					UNH:         seg,
 					MsgRef:      seg.ElemVal(1),
@@ -326,7 +348,6 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 					Release:     seg.CompVal(2, 2),
 					Agency:      seg.CompVal(2, 3),
 					AssocCode:   seg.CompVal(2, 4),
-					Segments:    []Segment{seg},
 					StartOffset: cursor,
 				}
 				if activeGroup != nil {
@@ -335,29 +356,17 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				activeMsg = &msg
 			case "UNT":
 				if activeMsg != nil {
-					seg.MsgPos = len(activeMsg.Segments) + 1
+					activeMsgSegCount++
+					seg.MsgPos = activeMsgSegCount
 					ic.Segments[len(ic.Segments)-1].MsgPos = seg.MsgPos
 					segCopy := seg
 					activeMsg.UNT = &segCopy
-					activeMsg.Segments = append(activeMsg.Segments, seg)
 					activeMsg.EndOffset = fullEnd
 					activeMsg.ByteLen = fullEnd - activeMsg.StartOffset
-					if activeGroup != nil {
-						activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
-					} else {
-						ic.Messages = append(ic.Messages, *activeMsg)
-					}
-					activeMsg = nil
+					flushActiveMsg(len(ic.Segments))
 				}
 			case "UNE":
-				if activeMsg != nil {
-					if activeGroup != nil {
-						activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
-					} else {
-						ic.Messages = append(ic.Messages, *activeMsg)
-					}
-					activeMsg = nil
-				}
+				flushActiveMsg(len(ic.Segments) - 1)
 				if activeGroup != nil {
 					segCopy := seg
 					activeGroup.UNE = &segCopy
@@ -365,14 +374,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 					activeGroup = nil
 				}
 			case "UNZ":
-				if activeMsg != nil {
-					if activeGroup != nil {
-						activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
-					} else {
-						ic.Messages = append(ic.Messages, *activeMsg)
-					}
-					activeMsg = nil
-				}
+				flushActiveMsg(len(ic.Segments) - 1)
 				if activeGroup != nil {
 					ic.Groups = append(ic.Groups, *activeGroup)
 					activeGroup = nil
@@ -381,9 +383,9 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				ic.UNZ = &segCopy
 			default:
 				if activeMsg != nil {
-					seg.MsgPos = len(activeMsg.Segments) + 1
+					activeMsgSegCount++
+					seg.MsgPos = activeMsgSegCount
 					ic.Segments[len(ic.Segments)-1].MsgPos = seg.MsgPos
-					activeMsg.Segments = append(activeMsg.Segments, seg)
 				}
 			}
 
@@ -399,14 +401,18 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 		if activeMsg != nil {
 			activeMsg.EndOffset = cursor
 			activeMsg.ByteLen = cursor - activeMsg.StartOffset
-			if activeGroup != nil {
-				activeGroup.Messages = append(activeGroup.Messages, *activeMsg)
-			} else {
-				ic.Messages = append(ic.Messages, *activeMsg)
-			}
+			flushActiveMsg(len(ic.Segments))
 		}
 		if activeGroup != nil {
 			ic.Groups = append(ic.Groups, *activeGroup)
+		}
+		for _, sp := range msgSpans {
+			segs := ic.Segments[sp.start:sp.end:sp.end]
+			if sp.groupIdx >= 0 {
+				ic.Groups[sp.groupIdx].Messages[sp.msgIdx].Segments = segs
+			} else {
+				ic.Messages[sp.msgIdx].Segments = segs
+			}
 		}
 
 		if ic.UNB.Tag != "UNB" {
@@ -457,52 +463,134 @@ func isValidSegmentTag(t string) bool {
 	return true
 }
 
-func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startOff, endOff int, lim Limits, scratch [][]byte) (Segment, int, [][]byte, error) {
-	rawElems := splitEscapedInto(segBody, d.ElemSep, d.RelChar, scratch[:0])
+type parseScratch struct {
+	elems    [][]byte
+	comps    [][]byte
+	reps     [][]byte
+	elemSlab []Element
+	compSlab []string
+	intern   map[string]string
+}
+
+func (sc *parseScratch) allocElements(n int) []Element {
+	if n == 0 {
+		return nil
+	}
+	const chunk = 1024
+	if cap(sc.elemSlab)-len(sc.elemSlab) < n {
+		sz := chunk
+		if n > sz {
+			sz = n
+		}
+		sc.elemSlab = make([]Element, 0, sz)
+	}
+	start := len(sc.elemSlab)
+	end := start + n
+	sc.elemSlab = sc.elemSlab[:end]
+	return sc.elemSlab[start:end:end]
+}
+
+func (sc *parseScratch) allocStrings(n int) []string {
+	if n == 0 {
+		return nil
+	}
+	const chunk = 1024
+	if cap(sc.compSlab)-len(sc.compSlab) < n {
+		sz := chunk
+		if n > sz {
+			sz = n
+		}
+		sc.compSlab = make([]string, 0, sz)
+	}
+	start := len(sc.compSlab)
+	end := start + n
+	sc.compSlab = sc.compSlab[:end]
+	return sc.compSlab[start:end:end]
+}
+
+func (sc *parseScratch) internBytes(b []byte) string {
+	if len(b) == 0 {
+		return ""
+	}
+	if len(b) <= 24 {
+		if sc.intern != nil {
+			if s, ok := sc.intern[string(b)]; ok {
+				return s
+			}
+		}
+		s := string(b)
+		if sc.intern == nil {
+			sc.intern = make(map[string]string, 64)
+		}
+		if len(sc.intern) < 4096 {
+			sc.intern[s] = s
+		}
+		return s
+	}
+	return string(b)
+}
+
+func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startOff, endOff int, lim Limits, sc *parseScratch) (Segment, int, error) {
+	sc.elems = splitEscapedInto(segBody, d.ElemSep, d.RelChar, sc.elems[:0])
+	rawElems := sc.elems
 	if len(rawElems) == 0 {
-		return Segment{}, 0, rawElems, fmt.Errorf("%w: empty segment", ErrInvalidInterchange)
+		return Segment{}, 0, fmt.Errorf("%w: empty segment", ErrInvalidInterchange)
 	}
 	if lim.MaxElemsPerSeg > 0 && len(rawElems) > lim.MaxElemsPerSeg {
-		return Segment{}, 0, rawElems, fmt.Errorf("%w: segment %d exceeds %d elements", ErrLimitsExceeded, segIdx, lim.MaxElemsPerSeg)
+		return Segment{}, 0, fmt.Errorf("%w: segment %d exceeds %d elements", ErrLimitsExceeded, segIdx, lim.MaxElemsPerSeg)
 	}
 
-	rawTag := string(rawElems[0])
+	rawTag := sc.internBytes(rawElems[0])
 	if !isValidSegmentTag(rawTag) {
-		return Segment{}, 0, rawElems, fmt.Errorf("%w: invalid segment tag %q", ErrInvalidInterchange, rawTag)
+		return Segment{}, 0, fmt.Errorf("%w: invalid segment tag %q", ErrInvalidInterchange, rawTag)
 	}
 	tag := strings.ToUpper(rawTag)
 
-	elems := make([]Element, len(rawElems)-1)
+	elems := sc.allocElements(len(rawElems) - 1)
 	useRep := d.HasRepSep()
 	hasRel := d.HasRelChar()
 
 	for i := 1; i < len(rawElems); i++ {
 		eb := rawElems[i]
 		if lim.MaxElemBytes > 0 && len(eb) > lim.MaxElemBytes {
-			return Segment{}, 0, rawElems, fmt.Errorf("%w: element exceeds %d bytes", ErrLimitsExceeded, lim.MaxElemBytes)
+			return Segment{}, 0, fmt.Errorf("%w: element exceeds %d bytes", ErrLimitsExceeded, lim.MaxElemBytes)
 		}
-		rawStr := string(eb)
-		unesc := rawStr
-		if hasRel && bytes.IndexByte(eb, d.RelChar) >= 0 {
+		ebHasRel := hasRel && bytes.IndexByte(eb, d.RelChar) >= 0
+		var rawStr, unesc string
+		if ebHasRel {
+			rawStr = string(eb)
 			unesc = UnescapeBytes(eb, d.RelChar)
+		} else {
+			rawStr = sc.internBytes(eb)
+			unesc = rawStr
 		}
 		el := Element{
 			Raw:       rawStr,
 			Unescaped: unesc,
 		}
 		if useRep && bytes.IndexByte(eb, d.RepSep) >= 0 {
-			rawReps := splitEscaped(eb, d.RepSep, d.RelChar)
-			reps := make([][]string, len(rawReps))
-			for ri, rb := range rawReps {
+			sc.reps = splitEscapedInto(eb, d.RepSep, d.RelChar, sc.reps[:0])
+			reps := make([][]string, len(sc.reps))
+			for ri, rb := range sc.reps {
 				if bytes.IndexByte(rb, d.CompSep) >= 0 {
-					rawComps := splitEscaped(rb, d.CompSep, d.RelChar)
-					comps := make([]string, len(rawComps))
-					for ci, cb := range rawComps {
-						comps[ci] = UnescapeBytes(cb, d.RelChar)
+					sc.comps = splitEscapedInto(rb, d.CompSep, d.RelChar, sc.comps[:0])
+					comps := sc.allocStrings(len(sc.comps))
+					for ci, cb := range sc.comps {
+						if hasRel && bytes.IndexByte(cb, d.RelChar) >= 0 {
+							comps[ci] = UnescapeBytes(cb, d.RelChar)
+						} else {
+							comps[ci] = sc.internBytes(cb)
+						}
 					}
 					reps[ri] = comps
 				} else {
-					reps[ri] = []string{UnescapeBytes(rb, d.RelChar)}
+					rep := sc.allocStrings(1)
+					if hasRel && bytes.IndexByte(rb, d.RelChar) >= 0 {
+						rep[0] = UnescapeBytes(rb, d.RelChar)
+					} else {
+						rep[0] = sc.internBytes(rb)
+					}
+					reps[ri] = rep
 				}
 			}
 			el.Repetitions = reps
@@ -510,10 +598,14 @@ func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startO
 				el.Components = reps[0]
 			}
 		} else if bytes.IndexByte(eb, d.CompSep) >= 0 {
-			rawComps := splitEscaped(eb, d.CompSep, d.RelChar)
-			comps := make([]string, len(rawComps))
-			for ci, cb := range rawComps {
-				comps[ci] = UnescapeBytes(cb, d.RelChar)
+			sc.comps = splitEscapedInto(eb, d.CompSep, d.RelChar, sc.comps[:0])
+			comps := sc.allocStrings(len(sc.comps))
+			for ci, cb := range sc.comps {
+				if ebHasRel {
+					comps[ci] = UnescapeBytes(cb, d.RelChar)
+				} else {
+					comps[ci] = sc.internBytes(cb)
+				}
 			}
 			el.Components = comps
 		}
@@ -528,7 +620,7 @@ func parseSegmentBytes(segBody, segWithTerm []byte, d Delimiters, segIdx, startO
 		Index:       segIdx,
 		StartOffset: startOff,
 		EndOffset:   endOff,
-	}, len(elems), rawElems, nil
+	}, len(elems), nil
 }
 
 // splitEscapedInto splits b on sep into dst except when preceded by an odd number of active relChar bytes.

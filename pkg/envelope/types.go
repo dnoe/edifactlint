@@ -200,10 +200,14 @@ func (ic *Interchange) AllMessages() []Message {
 	if len(ic.Groups) == 0 {
 		return ic.Messages
 	}
-	var out []Message
+	total := len(ic.Messages)
+	for i := range ic.Groups {
+		total += len(ic.Groups[i].Messages)
+	}
+	out := make([]Message, 0, total)
 	out = append(out, ic.Messages...)
-	for _, g := range ic.Groups {
-		out = append(out, g.Messages...)
+	for i := range ic.Groups {
+		out = append(out, ic.Groups[i].Messages...)
 	}
 	return out
 }

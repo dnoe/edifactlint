@@ -222,8 +222,9 @@ func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 				hasErr = true
 			}
 		}
-		for i := range ic.AllMessages() {
-			msg := ic.AllMessages()[i]
+		msgs := ic.AllMessages()
+		for i := range msgs {
+			msg := msgs[i]
 			switch msg.MsgType {
 			case "DESADV":
 				tree := envelope.BuildCPSTree(&msg)
@@ -684,8 +685,9 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 		}
 		var out strings.Builder
 		for _, ic := range ics {
-			for i := range ic.AllMessages() {
-				msg := ic.AllMessages()[i]
+			msgs := ic.AllMessages()
+			for i := range msgs {
+				msg := msgs[i]
 				if msg.MsgType == "DESADV" {
 					out.WriteString(envelope.RenderCPSTreeASCII(&msg, envelope.BuildCPSTree(&msg)))
 				} else if msg.MsgType == "BAPLIE" {

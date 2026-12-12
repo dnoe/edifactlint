@@ -1002,22 +1002,34 @@ func RenderCPSTreeASCII(msg *Message, tree *CPSTree) string {
 		case "4":
 			lvlLabel = "flat"
 		}
-		line := fmt.Sprintf("%s%s[CPS#%s] (%s)", prefix, conn, n.ID, lvlLabel)
+		b.WriteString(prefix)
+		b.WriteString(conn)
+		b.WriteString("[CPS#")
+		b.WriteString(n.ID)
+		b.WriteString("] (")
+		b.WriteString(lvlLabel)
+		b.WriteByte(')')
 		for _, s := range n.SSCC18s {
 			_, ok := ValidateSSCC18(s)
 			tag := "MOD10 OK"
 			if !ok {
 				tag = "MOD10 ERR"
 			}
-			line += fmt.Sprintf(" | SSCC:%s [%s]", s, tag)
+			b.WriteString(" | SSCC:")
+			b.WriteString(s)
+			b.WriteString(" [")
+			b.WriteString(tag)
+			b.WriteByte(']')
 		}
 		for _, g := range n.GTINs {
-			line += fmt.Sprintf(" | GTIN:%s", g)
+			b.WriteString(" | GTIN:")
+			b.WriteString(g)
 		}
 		if n.QtyTotal != "" {
-			line += fmt.Sprintf(" | QTY:%s", n.QtyTotal)
+			b.WriteString(" | QTY:")
+			b.WriteString(n.QtyTotal)
 		}
-		b.WriteString(line + "\n")
+		b.WriteByte('\n')
 		for i, ch := range n.Children {
 			walk(ch, nextPref, i == len(n.Children)-1, depth+1)
 		}

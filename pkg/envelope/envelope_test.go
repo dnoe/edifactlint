@@ -2,6 +2,7 @@ package envelope
 
 import (
 	"bytes"
+	"fmt"
 	"runtime"
 	"strings"
 	"testing"
@@ -664,5 +665,89 @@ func TestISO9735ProtocolComplianceExtensions(t *testing.T) {
 	}
 	if iss := Validate(icInvALC); len(iss) != 0 {
 		t.Fatalf("expected INVOIC MOA+23/MOA+204 ALC reconciliation clean, got %+v", iss)
+	}
+}
+
+func buildBAPLIE10kPayload() []byte {
+	var b strings.Builder
+	b.Grow(10000 * 64)
+	b.WriteString("UNA:+.? 'UNB+UNOC:3+TERMINAL:14+CARRIER:14+261209:1200+B10K'UNH+1+BAPLIE:D:13B:UN:SMDG31'BGM+BAPLIE+BP10K+9'")
+	segCount := 2 // UNH, BGM
+	for i := 0; i < 10000; i++ {
+		bay := (i/100)*2 + 1
+		row := (i/10)%10 + 1
+		tier := (i%10)*2 + 2
+		fmt.Fprintf(&b, "LOC+147+%03d%02d%02d::5'MEA+AAE+AET+KGM:24200'EQD+CN+CSQU3054383+45G1'", bay, row, tier)
+		segCount += 3
+	}
+	segCount++ // UNT
+	fmt.Fprintf(&b, "UNT+%d+1'UNZ+1+B10K'", segCount)
+	return []byte(b.String())
+}
+
+func TestNIT643MsgSegmentsSubsliceAndAllMessages(t *testing.T) {
+	raw := []byte(
+		"UNA:+.? '" +
+			"UNB+UNOC:3+S:14+R:14+261209:1200+IC1'" +
+			"UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'" +
+			"UNH+2+ORDERS:D:96A:UN'BGM+220+PO2+9'UNT+3+2'" +
+			"UNZ+2+IC1'",
+	)
+	ic, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ic.Messages) != 2 {
+		t.Fatalf("expected 2 messages, got %d", len(ic.Messages))
+	}
+	if len(ic.Messages[0].Segments) != 3 || cap(ic.Messages[0].Segments) != 3 {
+		t.Fatalf("expected 3-index full-slice len=3 cap=3, got len=%d cap=%d", len(ic.Messages[0].Segments), cap(ic.Messages[0].Segments))
+	}
+	if ic.Messages[0].UNH.MsgPos != 1 || ic.Messages[0].UNT == nil || ic.Messages[0].UNT.MsgPos != 3 {
+		t.Fatalf("unexpected UNH/UNT MsgPos: UNH=%+v UNT=%+v", ic.Messages[0].UNH, ic.Messages[0].UNT)
+	}
+	// Appending to msg[0].Segments must NOT clobber msg[1].Segments[0]
+	origTag := ic.Messages[1].Segments[0].Tag
+	_ = append(ic.Messages[0].Segments, Segment{Tag: "ZZZ"})
+	if ic.Messages[1].Segments[0].Tag != origTag {
+		t.Fatalf("appending to msg[0].Segments clobbered msg[1].Segments[0]: %q != %q", ic.Messages[1].Segments[0].Tag, origTag)
+	}
+
+	// Grouped messages + AllMessages capacity & order
+	rawGrouped := []byte(
+		"UNA:+.? '" +
+			"UNB+UNOC:3+S+R+261209:1200+IC2'" +
+			"UNG+ORDERS+S+R+261209:1200+G1+UN+D:96A'" +
+			"UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'" +
+			"UNH+2+ORDERS:D:96A:UN'BGM+220+PO2+9'UNT+3+2'" +
+			"UNE+2+G1'" +
+			"UNZ+1+IC2'",
+	)
+	icG, err := Parse(rawGrouped)
+	if err != nil {
+		t.Fatal(err)
+	}
+	msgs := icG.AllMessages()
+	if len(msgs) != 2 || cap(msgs) != 2 {
+		t.Fatalf("expected AllMessages len=2 cap=2, got len=%d cap=%d", len(msgs), cap(msgs))
+	}
+	if msgs[0].MsgRef != "1" || msgs[1].MsgRef != "2" || msgs[1].Segments[1].MsgPos != 2 {
+		t.Fatalf("unexpected grouped AllMessages result: %+v", msgs)
+	}
+}
+
+func BenchmarkParseBAPLIE10k(b *testing.B) {
+	payload := buildBAPLIE10kPayload()
+	b.SetBytes(int64(len(payload)))
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		ic, err := Parse(payload)
+		if err != nil {
+			b.Fatal(err)
+		}
+		if len(ic.Messages) != 1 || len(ic.Messages[0].Segments) != 30003 {
+			b.Fatalf("unexpected segment count: %d", len(ic.Messages[0].Segments))
+		}
 	}
 }
