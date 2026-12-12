@@ -47,34 +47,51 @@ func ExtractDelimiters(raw []byte) (Delimiters, int, error) {
 		for next < len(raw) && (raw[next] == '\r' || raw[next] == '\n') {
 			next++
 		}
+		unbPos := next
+		for unbPos < len(raw) && (raw[unbPos] == ' ' || raw[unbPos] == '\t' || raw[unbPos] == '\r' || raw[unbPos] == '\n') {
+			unbPos++
+		}
+		if len(raw)-unbPos >= 4 && bytes.Equal(raw[unbPos:unbPos+3], []byte("UNB")) && raw[unbPos+3] == d.ElemSep {
+			d.SyntaxID, d.SyntaxVer = peekUNBSyntax(raw[unbPos+4:], d.CompSep, d.ElemSep, d.SegTerm)
+			if (d.SyntaxVer == "1" || d.SyntaxVer == "2" || d.SyntaxVer == "3") && d.RepSep != ' ' {
+				// ISO 9735 Syntax v1-v3 reserve UNA5 as a space; do not split data on UNA5.
+				d.RepSep = ' '
+			}
+		}
 		return d, next, nil
 	}
 
 	if bytes.Equal(raw[pos:pos+3], []byte("UNB")) {
 		d := DefaultDelimiters()
 		// Peek S001 syntax version if available (e.g. UNB+UNOC:4+...) to set v4 repSep='*'.
-		if len(raw)-pos >= 12 && raw[pos+3] == d.ElemSep {
-			end := pos + 4
-			for end < len(raw) && end < pos+32 && raw[end] != d.ElemSep && raw[end] != d.SegTerm {
-				end++
-			}
-			s001 := raw[pos+4 : end]
-			if colon := bytes.IndexByte(s001, d.CompSep); colon >= 0 && colon+1 < len(s001) {
-				d.SyntaxID = string(s001[:colon])
-				verPart := s001[colon+1:]
-				if nextColon := bytes.IndexByte(verPart, d.CompSep); nextColon >= 0 {
-					verPart = verPart[:nextColon]
-				}
-				d.SyntaxVer = string(verPart)
-				if d.SyntaxVer == "4" {
-					d.RepSep = '*'
-				}
+		if len(raw)-pos >= 4 && raw[pos+3] == d.ElemSep {
+			d.SyntaxID, d.SyntaxVer = peekUNBSyntax(raw[pos+4:], d.CompSep, d.ElemSep, d.SegTerm)
+			if d.SyntaxVer == "4" {
+				d.RepSep = '*'
 			}
 		}
 		return d, pos, nil
 	}
 
 	return Delimiters{}, 0, ErrInvalidInterchange
+}
+
+func peekUNBSyntax(afterFirstElem []byte, compSep, elemSep, segTerm byte) (string, string) {
+	end := 0
+	for end < len(afterFirstElem) && end < 32 && afterFirstElem[end] != elemSep && afterFirstElem[end] != segTerm {
+		end++
+	}
+	s001 := afterFirstElem[:end]
+	colon := bytes.IndexByte(s001, compSep)
+	if colon < 0 || colon+1 >= len(s001) {
+		return "", ""
+	}
+	syntaxID := string(s001[:colon])
+	verPart := s001[colon+1:]
+	if nextColon := bytes.IndexByte(verPart, compSep); nextColon >= 0 {
+		verPart = verPart[:nextColon]
+	}
+	return syntaxID, string(verPart)
 }
 
 func validateDelimiterSet(d Delimiters) error {
@@ -262,6 +279,9 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				if !d.HasUNA && !d.HasRepSep() && ic.SyntaxVer == "4" {
 					ic.Delimiters.RepSep = '*'
 					d.RepSep = '*'
+				} else if ic.SyntaxVer != "" && ic.SyntaxVer != "4" && d.RepSep != ' ' {
+					ic.Delimiters.RepSep = ' '
+					d.RepSep = ' '
 				}
 				ic.SenderID = seg.CompVal(2, 0)
 				ic.SenderQual = seg.CompVal(2, 1)

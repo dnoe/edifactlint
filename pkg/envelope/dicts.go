@@ -138,9 +138,9 @@ func Explain(query string) (ExplainResult, bool) {
 }
 
 var contrlActionCodes = map[string]string{
-	"4": "This level and all lower levels rejected (interchange or message contains syntax errors).",
-	"7": "This level acknowledged (interchange or message syntactically accepted without errors).",
-	"8": "This level acknowledged with non-fatal errors/warnings noted in UCM/UCS/UCD.",
+	"4": "This level and all lower levels rejected (interchange, functional group, or message contains syntax errors).",
+	"7": "This level acknowledged (interchange, functional group, or message syntactically accepted; non-fatal warnings may still be reported).",
+	"8": "Interchange received (preliminary UCI acknowledgement only per ISO 9735-4 DE 0083; not a partial/warning acceptance code for UCF/UCM).",
 }
 
 var contrlErrorCodes = map[string]string{
@@ -190,7 +190,16 @@ var edifactCharsets = map[string]string{
 	"UNOC": "Level C: ISO/IEC 8859-1 Latin-1 character set (accented European characters supported).",
 	"UNOD": "Level D: ISO/IEC 8859-2 Latin-2 character set (Central/Eastern European characters).",
 	"UNOE": "Level E: ISO/IEC 8859-5 Cyrillic character set.",
+	"UNOF": "Level F: ISO/IEC 8859-7 Greek character set.",
+	"UNOG": "Level G: ISO/IEC 8859-8 Hebrew character set.",
+	"UNOH": "Level H: ISO/IEC 8859-9 Latin-5 Turkish character set.",
+	"UNOI": "Level I: ISO/IEC 8859-15 Latin-9 European character set.",
+	"UNOJ": "Level J: ISO/IEC 8859-6 Arabic character set.",
+	"UNOK": "Level K: ISO/IEC 10646 / ISO/IEC 8859-4 Baltic character set.",
+	"UNOW": "Level W: UTF-8 Unicode (ISO/IEC 10646) introduced in ISO 9735 Version 4.",
+	"UNOX": "Level X: ISO/IEC 2022 code extension techniques.",
 	"UNOY": "Level Y: UTF-8 Unicode (ISO/IEC 10646) — default for modern SMDG & DCSA interchanges.",
+	"UNOZ": "Level Z: Multi-octet ISO/IEC 10646 / non-ISO character repertoire.",
 }
 
 var edifactMessageTypes = map[string]string{

@@ -544,3 +544,125 @@ func TestNIT640RedactFramingRoutingSSCCAndISO6346R(t *testing.T) {
 		t.Fatalf("expected clean ParseAll+Validate on singlePW, err=%v ics=%d", err, len(icsPW))
 	}
 }
+
+func TestISO9735ProtocolComplianceExtensions(t *testing.T) {
+	// 1. Syntax v3 with non-space UNA5 ('*') must NOT split data on '*' and should emit WARN_UNA_RESERVED_REPSEP.
+	rawV3Star := []byte("UNA:+.?*'UNB+UNOC:3+A+B+261209:1200+1'UNH+1+ORDERS:D:96A:UN'FTX+AAI+++2*4 LUMBER'UNT+3+1'UNZ+1+1'")
+	icV3, err := Parse(rawV3Star)
+	if err != nil {
+		t.Fatalf("Parse rawV3Star failed: %v", err)
+	}
+	if got := icV3.Messages[0].Segments[1].ElemVal(4); got != "2*4 LUMBER" {
+		t.Fatalf("expected 2*4 LUMBER preserved in Syntax v3, got %q", got)
+	}
+	issV3 := Validate(icV3)
+	foundUNA5Warn := false
+	for _, iss := range issV3 {
+		if iss.Severity == "warning" && iss.Code == "WARN_UNA_RESERVED_REPSEP" && iss.CONTRLCode == "1" {
+			foundUNA5Warn = true
+		}
+		if iss.Severity == "error" {
+			t.Fatalf("unexpected error for rawV3Star: %+v", iss)
+		}
+	}
+	if !foundUNA5Warn {
+		t.Fatalf("expected WARN_UNA_RESERVED_REPSEP warning, got %+v", issV3)
+	}
+
+	// 2. UNOW:4 UTF-8 passes; invalid SyntaxVer emits CONTRL 2; missing SyntaxVer emits CONTRL 13.
+	rawUNOWValid := []byte("UNA:+.?*~UNB+UNOW:4+A+B+20261209:1200+1~UNH+1+ORDERS:D:96A:UN~FTX+AAI+++CAFE\xc3\x89~UNT+3+1~UNZ+1+1~")
+	icUNOW, err := Parse(rawUNOWValid)
+	if err != nil {
+		t.Fatalf("Parse rawUNOWValid failed: %v", err)
+	}
+	if iss := Validate(icUNOW); len(iss) != 0 {
+		t.Fatalf("expected 0 issues for UNOW:4 UTF-8, got %+v", iss)
+	}
+
+	icBadVer, err := Parse([]byte("UNB+UNOC:9+A+B+261209:1200+1'UNZ+0+1'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasBadVer := false
+	for _, iss := range Validate(icBadVer) {
+		if iss.Code == "ERR_INVALID_SYNTAX_VER" && iss.CONTRLCode == "2" {
+			hasBadVer = true
+		}
+	}
+	if !hasBadVer {
+		t.Fatalf("expected ERR_INVALID_SYNTAX_VER CONTRL 2")
+	}
+
+	icMissVer, err := Parse([]byte("UNB+UNOC+A+B+261209:1200+1'UNZ+0+1'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasMissVer := false
+	for _, iss := range Validate(icMissVer) {
+		if iss.Code == "ERR_MISSING_SYNTAX_VER" && iss.CONTRLCode == "13" {
+			hasMissVer = true
+		}
+	}
+	if !hasMissVer {
+		t.Fatalf("expected ERR_MISSING_SYNTAX_VER CONTRL 13")
+	}
+
+	// 3. Mixed UNG..UNE and ungrouped UNH..UNT emits ERR_MIXED_GROUPS_AND_MESSAGES (CONTRL 15).
+	rawMixed := []byte("UNB+UNOC:3+A+B+261209:1200+1'UNG+ORDERS+A+B+261209:1200+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'UNE+1+G1'UNH+2+ORDERS:D:96A:UN'BGM+220+PO2+9'UNT+3+2'UNZ+2+1'")
+	icMixed, err := Parse(rawMixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hasMixed, hasUNZCount := false, false
+	for _, iss := range Validate(icMixed) {
+		if iss.Code == "ERR_MIXED_GROUPS_AND_MESSAGES" && iss.CONTRLCode == "15" {
+			hasMixed = true
+		}
+		if iss.Code == "ERR_UNZ_COUNT_MISMATCH" {
+			hasUNZCount = true
+		}
+	}
+	if !hasMixed || !hasUNZCount {
+		t.Fatalf("expected mixed groups error and UNZ count mismatch, got %+v", Validate(icMixed))
+	}
+
+	// 4. Multi-container VERMAS: TNE:0.004 valid for container 1, missing VGM flagged on container 2.
+	rawVermas := []byte("UNB+UNOC:3+S+R+261209:1200+1'UNH+1+VERMAS:D:16B:UN'BGM+749+V1+9'EQD+CN+CSQU3054383+45G1'MEA+AAE+VGM+TNE:0.004'EQD+CN+MSCU1234566+22G1'UNT+6+1'UNZ+1+1'")
+	icVermas, err := Parse(rawVermas)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vIssues := Validate(icVermas)
+	if len(vIssues) != 1 || vIssues[0].Code != "ERR_VERMAS_MISSING_VGM" || vIssues[0].BadValue != "MSCU1234566" || vIssues[0].SegmentPos != 5 {
+		t.Fatalf("expected ERR_VERMAS_MISSING_VGM on container 2 at seg 5, got %+v", vIssues)
+	}
+
+	// 5. BAPLIE non-ISO LOC+147::87 allowed without error, and RenderBAPLIEASCII catches 40ft/20ft collision.
+	rawBapNonISO := []byte("UNB+UNOC:3+T+C+261209:1200+1'UNH+1+BAPLIE:D:13B:UN:SMDG31'LOC+147+DECKA1::87'EQD+CN+CSQU3054383+45G1'UNT+4+1'UNZ+1+1'")
+	icBapNonISO, err := Parse(rawBapNonISO)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss := Validate(icBapNonISO); len(iss) != 0 {
+		t.Fatalf("expected non-ISO LOC+147::87 to validate cleanly, got %+v", iss)
+	}
+	rawBap4020 := []byte("UNB+UNOC:3+T+C+261209:1200+1'UNH+1+BAPLIE:D:13B:UN:SMDG31'LOC+147+0140282::5'EQD+CN+CSQU3054383+45G1'LOC+147+0130282::5'EQD+CN+MSCU1234566+22G1'UNT+6+1'UNZ+1+1'")
+	icBap4020, err := Parse(rawBap4020)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ascii := RenderBAPLIEASCII(&icBap4020.Messages[0])
+	if !strings.Contains(ascii, "[COLLISION") {
+		t.Fatalf("expected RenderBAPLIEASCII to detect 40ft/20ft collision, got:\n%s", ascii)
+	}
+
+	// 6. INVOIC header ALC with MOA+23 (charge) and MOA+204 (allowance) reconciles cleanly against MOA+125.
+	rawInvALC := []byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'UNH+1+INVOIC:D:96A:UN'BGM+380+I1+9'ALC+C++++FREIGHT'MOA+23:25.00'ALC+A++++DISC'MOA+204:10.00'LIN+1++4006381333931:EN'QTY+47:1:PCE'MOA+203:100.00'UNS+S'MOA+79:100.00'MOA+125:115.00'MOA+176:0.00'MOA+77:115.00'UNT+15+1'UNZ+1+1'")
+	icInvALC, err := Parse(rawInvALC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss := Validate(icInvALC); len(iss) != 0 {
+		t.Fatalf("expected INVOIC MOA+23/MOA+204 ALC reconciliation clean, got %+v", iss)
+	}
+}

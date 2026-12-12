@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 )
 
 var validSyntaxIDs = map[string]bool{
@@ -12,7 +13,16 @@ var validSyntaxIDs = map[string]bool{
 	"UNOC": true,
 	"UNOD": true,
 	"UNOE": true,
+	"UNOF": true,
+	"UNOG": true,
+	"UNOH": true,
+	"UNOI": true,
+	"UNOJ": true,
+	"UNOK": true,
+	"UNOW": true,
+	"UNOX": true,
 	"UNOY": true,
+	"UNOZ": true,
 }
 
 func isUNOAChar(b byte) bool {
@@ -66,7 +76,7 @@ func Validate(ic *Interchange) []Issue {
 	}
 	var issues []Issue
 
-	// 1. Syntax identifier check
+	// 1. Syntax identifier and version check
 	synID := strings.ToUpper(strings.TrimSpace(ic.SyntaxID))
 	if synID == "" {
 		issues = append(issues, Issue{
@@ -91,6 +101,42 @@ func Validate(ic *Interchange) []Issue {
 		})
 	}
 
+	synVer := strings.TrimSpace(ic.SyntaxVer)
+	if synVer == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_SYNTAX_VER",
+			Message:      "UNB S001.0002 syntax version number is missing",
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   1,
+			ComponentPos: 2,
+			CONTRLCode:   "13",
+		})
+	} else if synVer != "1" && synVer != "2" && synVer != "3" && synVer != "4" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_INVALID_SYNTAX_VER",
+			Message:      fmt.Sprintf("unsupported UNB S001.0002 syntax version %q (expected 1-4)", synVer),
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   1,
+			ComponentPos: 2,
+			CONTRLCode:   "2",
+			BadValue:     synVer,
+		})
+	} else if len(ic.UNARaw) == 9 && (synVer == "1" || synVer == "2" || synVer == "3") && ic.UNARaw[7] != ' ' {
+		issues = append(issues, Issue{
+			Severity:   "warning",
+			Code:       "WARN_UNA_RESERVED_REPSEP",
+			Message:    fmt.Sprintf("UNA position 5 (%q) must be space in ISO 9735 syntax version %s; ignored as repetition separator", string(ic.UNARaw[7]), synVer),
+			SegmentTag: "UNB",
+			SegmentPos: ic.UNB.Index,
+			CONTRLCode: "1",
+			BadValue:   string(ic.UNARaw[7]),
+		})
+	}
+
 	if ic.ControlRef == "" {
 		issues = append(issues, Issue{
 			Severity:   "error",
@@ -103,13 +149,36 @@ func Validate(ic *Interchange) []Issue {
 		})
 	}
 
-	// 2. UNOA / UNOB charset validation on raw segment tags and leaf component values
-	if synID == "UNOA" || synID == "UNOB" {
-		checkFn := isUNOAChar
-		lvlName := "UNOA level-A"
-		if synID == "UNOB" {
-			checkFn = isUNOBChar
+	// 2. Charset validation on raw segment tags and leaf component values
+	if synID == "UNOA" || synID == "UNOB" || synID == "UNOW" || synID == "UNOY" {
+		checkStrFn := func(val string) bool { return !strings.ContainsRune(val, '\x00') }
+		lvlName := synID
+		switch synID {
+		case "UNOA":
+			lvlName = "UNOA level-A"
+			checkStrFn = func(val string) bool {
+				for bi := 0; bi < len(val); bi++ {
+					if !isUNOAChar(val[bi]) {
+						return false
+					}
+				}
+				return true
+			}
+		case "UNOB":
 			lvlName = "UNOB level-B"
+			checkStrFn = func(val string) bool {
+				for bi := 0; bi < len(val); bi++ {
+					if !isUNOBChar(val[bi]) {
+						return false
+					}
+				}
+				return true
+			}
+		case "UNOW", "UNOY":
+			lvlName = synID + " UTF-8"
+			checkStrFn = func(val string) bool {
+				return !strings.ContainsRune(val, '\x00') && utf8.ValidString(val)
+			}
 		}
 		curMsgRef := ""
 		for _, seg := range ic.Segments {
@@ -122,31 +191,24 @@ func Validate(ic *Interchange) []Issue {
 				pos = seg.Index
 				mRef = ""
 			}
-			if seg.RawTag != "" {
-				for bi := 0; bi < len(seg.RawTag); bi++ {
-					if !checkFn(seg.RawTag[bi]) {
-						issues = append(issues, Issue{
-							Severity:   "error",
-							Code:       "ERR_CHARSET_VIOLATION",
-							Message:    fmt.Sprintf("%s character violation in segment tag %q", lvlName, seg.RawTag),
-							SegmentTag: seg.Tag,
-							SegmentPos: pos,
-							CONTRLCode: "37",
-							MessageRef: mRef,
-							BadValue:   seg.RawTag,
-						})
-						break
-					}
-				}
+			if seg.RawTag != "" && !checkStrFn(seg.RawTag) {
+				issues = append(issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_CHARSET_VIOLATION",
+					Message:    fmt.Sprintf("%s character violation in segment tag %q", lvlName, seg.RawTag),
+					SegmentTag: seg.Tag,
+					SegmentPos: pos,
+					CONTRLCode: "37",
+					MessageRef: mRef,
+					BadValue:   seg.RawTag,
+				})
 			}
 			for ei, el := range seg.Elements {
 				badVal := ""
 				iterElementLeafValues(el, func(val string) bool {
-					for bi := 0; bi < len(val); bi++ {
-						if !checkFn(val[bi]) {
-							badVal = val
-							return false
-						}
+					if !checkStrFn(val) {
+						badVal = val
+						return false
 					}
 					return true
 				})
@@ -266,9 +328,20 @@ func Validate(ic *Interchange) []Issue {
 				BadValue:   unzRef,
 			})
 		}
+		if len(ic.Groups) > 0 && len(ic.Messages) > 0 {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_MIXED_GROUPS_AND_MESSAGES",
+				Message:    fmt.Sprintf("interchange mixes %d functional group(s) and %d ungrouped message(s) (prohibited by ISO 9735)", len(ic.Groups), len(ic.Messages)),
+				SegmentTag: "UNZ",
+				SegmentPos: ic.UNZ.Index,
+				ElementPos: 1,
+				CONTRLCode: "15",
+			})
+		}
 		expectedUNZ := len(ic.Messages)
 		if len(ic.Groups) > 0 {
-			expectedUNZ = len(ic.Groups) + len(ic.Messages)
+			expectedUNZ = len(ic.Groups)
 		}
 		unzCount, err := strconv.Atoi(ic.UNZ.ElemVal(1))
 		if err != nil || unzCount != expectedUNZ {
@@ -363,10 +436,12 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 	var hasVGM bool
 	var vgmPositive bool
 	var vgmSegPos int
-	type baplieKey struct {
-		bay, row, tier int
-	}
+	var curEqdPos int
+	var curEqdID string
+	var curEqdVGM bool
+	var eqdCount int
 	baplieCells := make(map[baplieKey]int)
+	nonISOCells := make(map[string]int)
 
 	// INVOIC reconciliation accumulators (int64 minor units, scale=2)
 	var lineNetSum int64
@@ -446,6 +521,24 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 			}
 		case "EQD":
 			if strings.ToUpper(seg.ElemVal(1)) == "CN" {
+				if msg.MsgType == "VERMAS" {
+					if curEqdPos > 0 && !curEqdVGM {
+						issues = append(issues, Issue{
+							Severity:   "error",
+							Code:       "ERR_VERMAS_MISSING_VGM",
+							Message:    fmt.Sprintf("VERMAS container %q requires positive MEA+AAE+VGM verified gross mass weight (> 0)", curEqdID),
+							SegmentTag: "EQD",
+							SegmentPos: curEqdPos,
+							CONTRLCode: "13",
+							MessageRef: msg.MsgRef,
+							BadValue:   curEqdID,
+						})
+					}
+					eqdCount++
+					curEqdPos = seg.MsgPos
+					curEqdID = seg.CompVal(2, 0)
+					curEqdVGM = false
+				}
 				cid := seg.CompVal(2, 0)
 				if cid != "" {
 					info, err := ValidateISO6346(cid)
@@ -472,7 +565,28 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 		case "LOC":
 			if msg.MsgType == "BAPLIE" && seg.ElemVal(1) == "147" {
 				coord := seg.CompVal(2, 0)
+				qual := strings.TrimSpace(seg.CompVal(2, 2))
 				if coord != "" {
+					if qual != "" && qual != "5" {
+						key := qual + "\x00" + coord
+						if prevPos, exists := nonISOCells[key]; exists {
+							issues = append(issues, Issue{
+								Severity:     "error",
+								Code:         "ERR_BAPLIE_CELL_COLLISION",
+								Message:      fmt.Sprintf("BAPLIE LOC+147 stowage coordinate %s (qualifier %s) collides with occupied cell at segment %d", coord, qual, prevPos),
+								SegmentTag:   "LOC",
+								SegmentPos:   seg.MsgPos,
+								ElementPos:   2,
+								ComponentPos: 1,
+								CONTRLCode:   "12",
+								MessageRef:   msg.MsgRef,
+								BadValue:     coord,
+							})
+						} else {
+							nonISOCells[key] = seg.MsgPos
+						}
+						break
+					}
 					brt, err := ParseBayRowTier(coord)
 					if err != nil {
 						issues = append(issues, Issue{
@@ -531,9 +645,9 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 			if msg.MsgType == "VERMAS" && strings.ToUpper(seg.ElemVal(1)) == "AAE" && strings.ToUpper(seg.CompVal(2, 0)) == "VGM" {
 				hasVGM = true
 				vgmSegPos = seg.MsgPos
-				wRaw := seg.CompVal(3, 1)
-				if wVal, err := ParseDecimalInt64(wRaw, decMark, 2); err == nil && wVal > 0 {
+				if isPositiveVGMWeight(seg.CompVal(3, 1), seg.CompVal(3, 0), decMark) {
 					vgmPositive = true
+					curEqdVGM = true
 				}
 			}
 		case "CNT":
@@ -557,10 +671,12 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 						if qual == "203" {
 							lineNetSum += amt
 							hasLineNet = true
-						} else if qual == "8" && !seenLIN && curALCType == "C" {
-							alcNetDelta += amt
-						} else if qual == "8" && !seenLIN && curALCType == "A" {
-							alcNetDelta -= amt
+						} else if (qual == "8" || qual == "23" || qual == "204") && !seenLIN {
+							if curALCType == "C" || (curALCType == "" && qual == "23") {
+								alcNetDelta += amt
+							} else if curALCType == "A" || (curALCType == "" && qual == "204") {
+								alcNetDelta -= amt
+							}
 						}
 					} else {
 						switch qual {
@@ -604,20 +720,35 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 		}
 	}
 
-	if msg.MsgType == "VERMAS" && (!hasVGM || !vgmPositive) {
-		pos := vgmSegPos
-		if pos == 0 {
-			pos = 1
+	if msg.MsgType == "VERMAS" {
+		if eqdCount > 0 {
+			if curEqdPos > 0 && !curEqdVGM {
+				issues = append(issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_VERMAS_MISSING_VGM",
+					Message:    fmt.Sprintf("VERMAS container %q requires positive MEA+AAE+VGM verified gross mass weight (> 0)", curEqdID),
+					SegmentTag: "EQD",
+					SegmentPos: curEqdPos,
+					CONTRLCode: "13",
+					MessageRef: msg.MsgRef,
+					BadValue:   curEqdID,
+				})
+			}
+		} else if !hasVGM || !vgmPositive {
+			pos := vgmSegPos
+			if pos == 0 {
+				pos = 1
+			}
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_VERMAS_MISSING_VGM",
+				Message:    "VERMAS requires positive MEA+AAE+VGM verified gross mass weight (> 0)",
+				SegmentTag: "MEA",
+				SegmentPos: pos,
+				CONTRLCode: "13",
+				MessageRef: msg.MsgRef,
+			})
 		}
-		issues = append(issues, Issue{
-			Severity:   "error",
-			Code:       "ERR_VERMAS_MISSING_VGM",
-			Message:    "VERMAS requires positive MEA+AAE+VGM verified gross mass weight (> 0)",
-			SegmentTag: "MEA",
-			SegmentPos: pos,
-			CONTRLCode: "13",
-			MessageRef: msg.MsgRef,
-		})
 	}
 
 	if msg.MsgType == "INVOIC" && hasLineNet {
@@ -936,6 +1067,24 @@ func ParseBayRowTier(coord string) (BayRowTier, error) {
 	return brt, nil
 }
 
+type baplieKey struct {
+	bay, row, tier int
+}
+
+func isPositiveVGMWeight(raw, uom string, decMark byte) bool {
+	scale := 2
+	switch strings.ToUpper(strings.TrimSpace(uom)) {
+	case "TNE", "TON":
+		scale = 5
+	case "LBR", "LBS":
+		scale = 4
+	case "GRM":
+		scale = 0
+	}
+	v, err := ParseDecimalInt64(raw, decMark, scale)
+	return err == nil && v > 0
+}
+
 // RenderBAPLIEASCII renders a stowage cell summary table for a BAPLIE message.
 func RenderBAPLIEASCII(msg *Message) string {
 	if msg == nil {
@@ -944,37 +1093,77 @@ func RenderBAPLIEASCII(msg *Message) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "BAPLIE (%s:%s) Stowage Plan (ref %s)\n", msg.Version, msg.Release, msg.MsgRef)
 	var curLoc string
+	var curQual string
 	var curPos int
-	seen := make(map[string]int)
+	seenCells := make(map[baplieKey]int)
+	seenNonISO := make(map[string]int)
 	count := 0
 	for _, seg := range msg.Segments {
 		switch seg.Tag {
 		case "LOC":
 			if seg.ElemVal(1) == "147" {
 				curLoc = seg.CompVal(2, 0)
+				curQual = strings.TrimSpace(seg.CompVal(2, 2))
 				curPos = seg.MsgPos
 			}
 		case "EQD":
 			if strings.ToUpper(seg.ElemVal(1)) == "CN" && curLoc != "" {
 				cid := seg.CompVal(2, 0)
-				brt, err := ParseBayRowTier(curLoc)
 				locDesc := curLoc
-				if err == nil {
-					locDesc = fmt.Sprintf("%s (Bay %s Row %s Tier %s, %s)", brt.Raw, brt.Bay, brt.Row, brt.Tier, brt.Hold)
+				coll := ""
+				if curQual != "" && curQual != "5" {
+					locDesc = fmt.Sprintf("%s (qual %s)", curLoc, curQual)
+					nkey := curQual + "\x00" + curLoc
+					if prev, dup := seenNonISO[nkey]; dup {
+						coll = fmt.Sprintf(" [COLLISION with seg %d]", prev)
+					} else {
+						seenNonISO[nkey] = curPos
+					}
+				} else {
+					brt, err := ParseBayRowTier(curLoc)
+					if err == nil {
+						locDesc = fmt.Sprintf("%s (Bay %s Row %s Tier %s, %s)", brt.Raw, brt.Bay, brt.Row, brt.Tier, brt.Hold)
+						bayNum, _ := strconv.Atoi(brt.Bay)
+						rowNum, _ := strconv.Atoi(brt.Row)
+						tierNum, _ := strconv.Atoi(brt.Tier)
+						occupied := []baplieKey{{bay: bayNum, row: rowNum, tier: tierNum}}
+						if bayNum%2 == 0 {
+							occupied = append(occupied,
+								baplieKey{bay: bayNum - 1, row: rowNum, tier: tierNum},
+								baplieKey{bay: bayNum + 1, row: rowNum, tier: tierNum},
+							)
+						}
+						prev := 0
+						for _, k := range occupied {
+							if p, dup := seenCells[k]; dup {
+								prev = p
+								break
+							}
+						}
+						if prev > 0 {
+							coll = fmt.Sprintf(" [COLLISION with seg %d]", prev)
+						} else {
+							for _, k := range occupied {
+								seenCells[k] = curPos
+							}
+						}
+					} else {
+						nkey := curQual + "\x00" + curLoc
+						if prev, dup := seenNonISO[nkey]; dup {
+							coll = fmt.Sprintf(" [COLLISION with seg %d]", prev)
+						} else {
+							seenNonISO[nkey] = curPos
+						}
+					}
 				}
 				isoStatus := "ISO6346 ERR"
 				if info, err := ValidateISO6346(cid); err == nil && info.Valid {
 					isoStatus = "ISO6346 OK"
 				}
-				coll := ""
-				if prev, dup := seen[curLoc]; dup {
-					coll = fmt.Sprintf(" [COLLISION with seg %d]", prev)
-				} else {
-					seen[curLoc] = curPos
-				}
 				fmt.Fprintf(&b, "  - Cell %s -> %s [%s]%s\n", locDesc, cid, isoStatus, coll)
 				count++
 				curLoc = ""
+				curQual = ""
 			}
 		}
 	}
