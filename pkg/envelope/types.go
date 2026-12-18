@@ -1,6 +1,10 @@
 package envelope
 
-import "errors"
+import (
+	"errors"
+	"sort"
+	"strings"
+)
 
 var (
 	// ErrInvalidInterchange is returned when input does not start with a valid UNA/UNB EDIFACT interchange.
@@ -192,13 +196,28 @@ type Interchange struct {
 	Raw             []byte            `json:"-"`
 }
 
+// EffectiveDecMark returns the active decimal mark for numeric parsing:
+// 0 means either '.' or ',' is accepted (when UNA is omitted, UNA3 is space, or SyntaxVer == "4").
+func (ic *Interchange) EffectiveDecMark() byte {
+	if ic == nil || !ic.Delimiters.HasUNA || strings.TrimSpace(ic.SyntaxVer) == "4" {
+		return 0
+	}
+	if len(ic.UNARaw) == 9 && ic.UNARaw[5] == ' ' {
+		return 0
+	}
+	if ic.Delimiters.DecMark != '.' && ic.Delimiters.DecMark != ',' {
+		return '.'
+	}
+	return ic.Delimiters.DecMark
+}
+
 // AllMessages returns all messages in the interchange in stream order.
 func (ic *Interchange) AllMessages() []Message {
 	if ic == nil {
 		return nil
 	}
 	if len(ic.Groups) == 0 {
-		return ic.Messages
+		return ic.Messages[:len(ic.Messages):len(ic.Messages)]
 	}
 	total := len(ic.Messages)
 	for i := range ic.Groups {
@@ -208,6 +227,14 @@ func (ic *Interchange) AllMessages() []Message {
 	out = append(out, ic.Messages...)
 	for i := range ic.Groups {
 		out = append(out, ic.Groups[i].Messages...)
+	}
+	if len(ic.Messages) > 0 && len(ic.Groups) > 0 {
+		sort.SliceStable(out, func(i, j int) bool {
+			if out[i].UNH.Index != out[j].UNH.Index {
+				return out[i].UNH.Index < out[j].UNH.Index
+			}
+			return out[i].StartOffset < out[j].StartOffset
+		})
 	}
 	return out
 }
@@ -221,7 +248,7 @@ type Issue struct {
 	SegmentPos   int    `json:"segment_pos,omitempty"`   // 1-based position inside message (UNH=1) or interchange
 	ElementPos   int    `json:"element_pos,omitempty"`   // 1-based element index
 	ComponentPos int    `json:"component_pos,omitempty"` // 1-based component index
-	CONTRLCode   string `json:"contrl_code,omitempty"`   // ISO 9735 syntax error code (1..44)
+	CONTRLCode   string `json:"contrl_code,omitempty"`   // ISO 9735 syntax error code (1..43)
 	MessageRef   string `json:"message_ref,omitempty"`
 	BadValue     string `json:"bad_value,omitempty"`
 }

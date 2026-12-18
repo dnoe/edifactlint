@@ -187,6 +187,11 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				if scanPos >= len(raw) {
 					break
 				}
+				if segCountEst > 0 && len(raw)-scanPos >= 9 && bytes.Equal(raw[scanPos:scanPos+3], []byte("UNA")) {
+					if _, _, uerr := ExtractDelimiters(raw[scanPos:]); uerr == nil {
+						break
+					}
+				}
 				end, ok := scanSegmentEnd(raw, scanPos, d)
 				if !ok {
 					return nil, fmt.Errorf("%w: unterminated segment at offset %d", ErrInvalidInterchange, scanPos)
@@ -234,9 +239,13 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 			end      int
 		}
 		var msgSpans []msgSegSpan
-		flushActiveMsg := func(endSegIdx int) {
+		flushActiveMsg := func(endSegIdx, endOffset int) {
 			if activeMsg == nil {
 				return
+			}
+			if activeMsg.EndOffset == 0 && endOffset >= activeMsg.StartOffset {
+				activeMsg.EndOffset = endOffset
+				activeMsg.ByteLen = endOffset - activeMsg.StartOffset
 			}
 			var gIdx, mIdx int
 			if activeGroup != nil {
@@ -266,6 +275,11 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 			}
 			if cursor >= len(raw) {
 				break
+			}
+			if ic.UNB.Tag == "UNB" && len(raw)-cursor >= 9 && bytes.Equal(raw[cursor:cursor+3], []byte("UNA")) {
+				if _, _, uerr := ExtractDelimiters(raw[cursor:]); uerr == nil {
+					break
+				}
 			}
 
 			segStart := cursor
@@ -324,7 +338,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				ic.ReceiverRouting = seg.CompVal(3, 2)
 				ic.ControlRef = seg.ElemVal(5)
 			case "UNG":
-				flushActiveMsg(len(ic.Segments) - 1)
+				flushActiveMsg(len(ic.Segments)-1, segStart)
 				if activeGroup != nil {
 					ic.Groups = append(ic.Groups, *activeGroup)
 				}
@@ -334,7 +348,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 					GroupRef: seg.ElemVal(5),
 				}
 			case "UNH":
-				flushActiveMsg(len(ic.Segments) - 1)
+				flushActiveMsg(len(ic.Segments)-1, segStart)
 				seg.MsgPos = 1
 				// Replace appended envelope copy's MsgPos
 				ic.Segments[len(ic.Segments)-1].MsgPos = 1
@@ -363,10 +377,10 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 					activeMsg.UNT = &segCopy
 					activeMsg.EndOffset = fullEnd
 					activeMsg.ByteLen = fullEnd - activeMsg.StartOffset
-					flushActiveMsg(len(ic.Segments))
+					flushActiveMsg(len(ic.Segments), fullEnd)
 				}
 			case "UNE":
-				flushActiveMsg(len(ic.Segments) - 1)
+				flushActiveMsg(len(ic.Segments)-1, segStart)
 				if activeGroup != nil {
 					segCopy := seg
 					activeGroup.UNE = &segCopy
@@ -374,7 +388,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 					activeGroup = nil
 				}
 			case "UNZ":
-				flushActiveMsg(len(ic.Segments) - 1)
+				flushActiveMsg(len(ic.Segments)-1, segStart)
 				if activeGroup != nil {
 					ic.Groups = append(ic.Groups, *activeGroup)
 					activeGroup = nil
@@ -399,9 +413,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 		}
 
 		if activeMsg != nil {
-			activeMsg.EndOffset = cursor
-			activeMsg.ByteLen = cursor - activeMsg.StartOffset
-			flushActiveMsg(len(ic.Segments))
+			flushActiveMsg(len(ic.Segments), cursor)
 		}
 		if activeGroup != nil {
 			ic.Groups = append(ic.Groups, *activeGroup)

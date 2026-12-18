@@ -113,7 +113,7 @@ edifactconform --base-url http://127.0.0.1:8080 --api-key "$EDIFACTHOOK_API_KEY"
 | --- | --- | --- |
 | Best for | Offline CI/CD linting (`dnoe/edifactlint@v0`), ISO 9735 validation, CPS/BAPLIE ASCII trees, `CONTRL` lookup, PII/price redaction & `edifactlint mcp` | Production EANCOM / SMDG / DCSA JSON translation, `CONTRL`/`APERAK` Ack generation & SMTP intake |
 | Hosted Capabilities | Envelope, check-digit & local tree validation only | Strict Domain & DCSA JSON (`/v1/parse`), deterministic EDIFACT `/v1/generate`, standalone `/v1/ack`, `@in.edifacthook.dev` HMAC webhooks |
-| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 units/mo); `$9/mo` (`$90/yr`) Metered Pro (1,500 incl + `$0.008 -> $0.004 -> $0.0015`); `$0/yr` SaaS/OEM embedding |
+| Pricing & OEM Rights | `$0` (MIT open source) | `$0/mo` Sandbox (100 units/mo); `$39/mo` (`$390/yr`) Metered Pro (2,500 incl, single-org internal use); `$199/mo` (`$1,990/yr`) Platform / OEM (50,000 incl + `$0/yr` SaaS/OEM embedding) |
 
 ## Exit Codes (`edifactlint`)
 

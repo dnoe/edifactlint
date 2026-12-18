@@ -8,7 +8,7 @@ import (
 )
 
 // ParseDecimalInt64 parses an integer or decimal string into a scaled int64 (val * 10^scale)
-// using strictly integer arithmetic, honoring decMark ('.' or ',').
+// using strictly integer arithmetic, honoring decMark ('.', ',', or 0 to accept either '.' or ',').
 func ParseDecimalInt64(raw string, decMark byte, scale int) (int64, error) {
 	if scale < 0 || scale > 9 {
 		return 0, fmt.Errorf("invalid decimal scale %d", scale)
@@ -30,27 +30,49 @@ func ParseDecimalInt64(raw string, decMark byte, scale int) (int64, error) {
 		return 0, errors.New("missing digits")
 	}
 
-	if decMark != '.' && decMark != ',' {
-		decMark = '.'
-	}
-
 	var intPart, fracPart string
-	dotIdx := strings.IndexByte(s, decMark)
-	if dotIdx < 0 {
-		// Also reject unexpected alternate decimal separator
-		other := byte(',')
-		if decMark == ',' {
-			other = '.'
+	if decMark == 0 {
+		dotIdx := strings.IndexByte(s, '.')
+		commaIdx := strings.IndexByte(s, ',')
+		if dotIdx >= 0 && commaIdx >= 0 {
+			return 0, fmt.Errorf("mixed decimal marks in %q", raw)
 		}
-		if strings.IndexByte(s, other) >= 0 {
-			return 0, fmt.Errorf("unexpected decimal mark %q (expected %q) in %q", other, decMark, raw)
+		active := byte('.')
+		idx := dotIdx
+		if commaIdx >= 0 {
+			active = ','
+			idx = commaIdx
 		}
-		intPart = s
+		if idx < 0 {
+			intPart = s
+		} else {
+			intPart = s[:idx]
+			fracPart = s[idx+1:]
+			if strings.IndexByte(fracPart, active) >= 0 {
+				return 0, fmt.Errorf("multiple decimal marks in %q", raw)
+			}
+		}
 	} else {
-		intPart = s[:dotIdx]
-		fracPart = s[dotIdx+1:]
-		if strings.IndexByte(fracPart, decMark) >= 0 {
-			return 0, fmt.Errorf("multiple decimal marks in %q", raw)
+		if decMark != '.' && decMark != ',' {
+			decMark = '.'
+		}
+		dotIdx := strings.IndexByte(s, decMark)
+		if dotIdx < 0 {
+			// Also reject unexpected alternate decimal separator
+			other := byte(',')
+			if decMark == ',' {
+				other = '.'
+			}
+			if strings.IndexByte(s, other) >= 0 {
+				return 0, fmt.Errorf("unexpected decimal mark %q (expected %q) in %q", other, decMark, raw)
+			}
+			intPart = s
+		} else {
+			intPart = s[:dotIdx]
+			fracPart = s[dotIdx+1:]
+			if strings.IndexByte(fracPart, decMark) >= 0 {
+				return 0, fmt.Errorf("multiple decimal marks in %q", raw)
+			}
 		}
 	}
 

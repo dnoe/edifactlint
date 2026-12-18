@@ -96,7 +96,7 @@ func Validate(ic *Interchange) []Issue {
 			SegmentTag: "UNB",
 			SegmentPos: ic.UNB.Index,
 			ElementPos: 1,
-			CONTRLCode: "28",
+			CONTRLCode: "2",
 			BadValue:   synID,
 		})
 	}
@@ -198,7 +198,7 @@ func Validate(ic *Interchange) []Issue {
 					Message:    fmt.Sprintf("%s character violation in segment tag %q", lvlName, seg.RawTag),
 					SegmentTag: seg.Tag,
 					SegmentPos: pos,
-					CONTRLCode: "37",
+					CONTRLCode: "21",
 					MessageRef: mRef,
 					BadValue:   seg.RawTag,
 				})
@@ -220,7 +220,7 @@ func Validate(ic *Interchange) []Issue {
 						SegmentTag: seg.Tag,
 						SegmentPos: pos,
 						ElementPos: ei + 1,
-						CONTRLCode: "37",
+						CONTRLCode: "21",
 						MessageRef: mRef,
 						BadValue:   badVal,
 					})
@@ -264,7 +264,7 @@ func Validate(ic *Interchange) []Issue {
 				Message:    fmt.Sprintf("functional group %q missing UNE trailer", grp.GroupRef),
 				SegmentTag: "UNG",
 				SegmentPos: grp.UNG.Index,
-				CONTRLCode: "44",
+				CONTRLCode: "4",
 			})
 		} else {
 			uneRef := grp.UNE.ElemVal(2)
@@ -276,7 +276,7 @@ func Validate(ic *Interchange) []Issue {
 					SegmentTag: "UNE",
 					SegmentPos: grp.UNE.Index,
 					ElementPos: 2,
-					CONTRLCode: "29",
+					CONTRLCode: "28",
 					BadValue:   uneRef,
 				})
 			}
@@ -289,7 +289,7 @@ func Validate(ic *Interchange) []Issue {
 					SegmentTag: "UNE",
 					SegmentPos: grp.UNE.Index,
 					ElementPos: 1,
-					CONTRLCode: "39",
+					CONTRLCode: "29",
 					BadValue:   grp.UNE.ElemVal(1),
 				})
 			}
@@ -312,7 +312,7 @@ func Validate(ic *Interchange) []Issue {
 			Message:    "interchange missing UNZ trailer",
 			SegmentTag: "UNB",
 			SegmentPos: ic.UNB.Index,
-			CONTRLCode: "44",
+			CONTRLCode: "4",
 		})
 	} else {
 		unzRef := ic.UNZ.ElemVal(2)
@@ -324,7 +324,7 @@ func Validate(ic *Interchange) []Issue {
 				SegmentTag: "UNZ",
 				SegmentPos: ic.UNZ.Index,
 				ElementPos: 2,
-				CONTRLCode: "29",
+				CONTRLCode: "28",
 				BadValue:   unzRef,
 			})
 		}
@@ -352,7 +352,7 @@ func Validate(ic *Interchange) []Issue {
 				SegmentTag: "UNZ",
 				SegmentPos: ic.UNZ.Index,
 				ElementPos: 1,
-				CONTRLCode: "39",
+				CONTRLCode: "29",
 				BadValue:   ic.UNZ.ElemVal(1),
 			})
 		}
@@ -394,7 +394,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 			Message:    fmt.Sprintf("message %q missing UNT trailer", msg.MsgRef),
 			SegmentTag: "UNH",
 			SegmentPos: 1,
-			CONTRLCode: "44",
+			CONTRLCode: "4",
 			MessageRef: msg.MsgRef,
 		})
 	} else {
@@ -407,7 +407,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				SegmentTag: "UNT",
 				SegmentPos: msg.UNT.MsgPos,
 				ElementPos: 2,
-				CONTRLCode: "29",
+				CONTRLCode: "28",
 				MessageRef: msg.MsgRef,
 				BadValue:   untRef,
 			})
@@ -422,7 +422,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				SegmentTag: "UNT",
 				SegmentPos: msg.UNT.MsgPos,
 				ElementPos: 1,
-				CONTRLCode: "39",
+				CONTRLCode: "29",
 				MessageRef: msg.MsgRef,
 				BadValue:   msg.UNT.ElemVal(1),
 			})
@@ -453,7 +453,8 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 	var inSummary bool
 	var curALCType string
 
-	decMark := ic.Delimiters.DecMark
+	decMark := ic.EffectiveDecMark()
+	displayDecMark := ic.Delimiters.DecMark
 
 	for _, seg := range msg.Segments {
 		switch seg.Tag {
@@ -680,6 +681,12 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 						}
 					} else {
 						switch qual {
+						case "8", "23", "204":
+							if curALCType == "C" || (curALCType == "" && qual == "23") {
+								alcNetDelta += amt
+							} else if curALCType == "A" || (curALCType == "" && qual == "204") {
+								alcNetDelta -= amt
+							}
 						case "79":
 							moa79 = amt
 							hasMoa79 = true
@@ -762,7 +769,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				issues = append(issues, Issue{
 					Severity:   "warning",
 					Code:       "WARN_INVOIC_MOA_IMBALANCE",
-					Message:    fmt.Sprintf("INVOIC MOA+79 (%s) != sum(MOA+203) (%s)", FormatDecimalInt64(moa79, decMark, 2), FormatDecimalInt64(lineNetSum, decMark, 2)),
+					Message:    fmt.Sprintf("INVOIC MOA+79 (%s) != sum(MOA+203) (%s)", FormatDecimalInt64(moa79, displayDecMark, 2), FormatDecimalInt64(lineNetSum, displayDecMark, 2)),
 					SegmentTag: "MOA",
 					MessageRef: msg.MsgRef,
 				})
@@ -777,7 +784,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				issues = append(issues, Issue{
 					Severity:   "warning",
 					Code:       "WARN_INVOIC_MOA_IMBALANCE",
-					Message:    fmt.Sprintf("INVOIC MOA+125 (%s) != sum(MOA+203) + header ALC (%s)", FormatDecimalInt64(moa125, decMark, 2), FormatDecimalInt64(expectedTaxable, decMark, 2)),
+					Message:    fmt.Sprintf("INVOIC MOA+125 (%s) != sum(MOA+203) + header ALC (%s)", FormatDecimalInt64(moa125, displayDecMark, 2), FormatDecimalInt64(expectedTaxable, displayDecMark, 2)),
 					SegmentTag: "MOA",
 					MessageRef: msg.MsgRef,
 				})
@@ -792,7 +799,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 				issues = append(issues, Issue{
 					Severity:   "warning",
 					Code:       "WARN_INVOIC_MOA_IMBALANCE",
-					Message:    fmt.Sprintf("INVOIC MOA+125 + MOA+176 (%s) != MOA+77 (%s)", FormatDecimalInt64(moa125+moa176, decMark, 2), FormatDecimalInt64(moa77, decMark, 2)),
+					Message:    fmt.Sprintf("INVOIC MOA+125 + MOA+176 (%s) != MOA+77 (%s)", FormatDecimalInt64(moa125+moa176, displayDecMark, 2), FormatDecimalInt64(moa77, displayDecMark, 2)),
 					SegmentTag: "MOA",
 					MessageRef: msg.MsgRef,
 				})

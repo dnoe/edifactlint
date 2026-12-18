@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -15,9 +16,18 @@ import (
 )
 
 var (
-	version = "0.1.0"
+	version = "0.2.4"
 	commit  = "dev"
 )
+
+func resolvedVersion() string {
+	if commit == "dev" {
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return strings.TrimPrefix(info.Main.Version, "v")
+		}
+	}
+	return version
+}
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -53,7 +63,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *showVer {
-		fmt.Fprintf(stdout, "edifactconform %s (%s)\n", version, commit)
+		fmt.Fprintf(stdout, "edifactconform %s (%s)\n", resolvedVersion(), commit)
 		return 0
 	}
 

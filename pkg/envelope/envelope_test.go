@@ -207,11 +207,17 @@ func TestFormatAndRedactPreserveValidity(t *testing.T) {
 }
 
 func TestExplainDictionary(t *testing.T) {
-	for _, q := range []string{"CONTRL:12", "CONTRL:37", "CSQU3054383", "UNOA", "45R1", "BAPLIE", "LOC+147"} {
+	for _, q := range []string{"CONTRL:12", "CONTRL:21", "CONTRL:28", "CONTRL:29", "CSQU3054383", "UNOA", "45R1", "BAPLIE", "LOC+147", "REMADV", "PRICAT", "INVRPT", "SLSRPT", "UCF", "ERC", "4006381333931", "5412345000013"} {
 		res, ok := Explain(q)
 		if !ok || res.Title == "" || res.Description == "" {
 			t.Errorf("Explain(%q) failed: ok=%v res=%+v", q, ok, res)
 		}
+	}
+	if _, ok := Explain("CONTRL:44"); ok {
+		t.Fatalf("did not expect non-existent CONTRL:44 to exist in dictionary")
+	}
+	if res, ok := Explain("4006381333932"); !ok || res.Category != "gs1_gtin_gln" || res.Details["valid"] != "false" || res.Details["expected_check_digit"] != "1" {
+		t.Fatalf("expected invalid GTIN-13 lookup to report expected check digit 1, got ok=%v res=%+v", ok, res)
 	}
 }
 
@@ -311,12 +317,12 @@ func TestNIT474FramingAndLexerEdgeCases(t *testing.T) {
 	issues1 := Validate(ics[0])
 	foundMissingUNZ := false
 	for _, iss := range issues1 {
-		if iss.Code == "ERR_MISSING_UNZ" && iss.CONTRLCode == "44" {
+		if iss.Code == "ERR_MISSING_UNZ" && iss.CONTRLCode == "4" {
 			foundMissingUNZ = true
 		}
 	}
 	if !foundMissingUNZ {
-		t.Fatalf("expected ERR_MISSING_UNZ (CONTRLCode 44) on first unclosed interchange, got %+v", issues1)
+		t.Fatalf("expected ERR_MISSING_UNZ (CONTRLCode 4) on first unclosed interchange, got %+v", issues1)
 	}
 }
 
@@ -749,5 +755,143 @@ func BenchmarkParseBAPLIE10k(b *testing.B) {
 		if len(ic.Messages) != 1 || len(ic.Messages[0].Segments) != 30003 {
 			b.Fatalf("unexpected segment count: %d", len(ic.Messages[0].Segments))
 		}
+	}
+}
+
+func TestNIT839FramingByteLenConcatUNAAndAllMessagesOrder(t *testing.T) {
+	// 1. Unclosed UNH terminated by UNZ, UNE, UNG, and next UNH must record accurate non-zero EndOffset and ByteLen.
+	unclosedCases := []struct {
+		name string
+		raw  string
+	}{
+		{"closed_by_UNZ", "UNB+UNOC:3+S+R+261209:1200+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNZ+1+1'"},
+		{"closed_by_UNH", "UNB+UNOC:3+S+R+261209:1200+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNH+2+ORDERS:D:96A:UN'BGM+220+PO2+9'UNT+3+2'UNZ+2+1'"},
+		{"closed_by_UNE", "UNB+UNOC:3+S+R+261209:1200+1'UNG+ORDERS+S+R+261209:1200+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNE+1+G1'UNZ+1+1'"},
+		{"closed_by_UNG", "UNB+UNOC:3+S+R+261209:1200+1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNG+ORDERS+S+R+261209:1200+G1+UN+D:96A'UNH+2+ORDERS:D:96A:UN'BGM+220+PO2+9'UNT+3+2'UNE+1+G1'UNZ+1+1'"},
+	}
+	for _, tc := range unclosedCases {
+		ic, err := Parse([]byte(tc.raw))
+		if err != nil {
+			t.Fatalf("%s: Parse failed: %v", tc.name, err)
+		}
+		msgs := ic.AllMessages()
+		if len(msgs) == 0 {
+			t.Fatalf("%s: expected >=1 message", tc.name)
+		}
+		want := len("UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'")
+		if msgs[0].ByteLen != want || msgs[0].EndOffset <= msgs[0].StartOffset {
+			t.Fatalf("%s: got ByteLen=%d (EndOffset=%d StartOffset=%d), want ByteLen=%d",
+				tc.name, msgs[0].ByteLen, msgs[0].EndOffset, msgs[0].StartOffset, want)
+		}
+	}
+
+	// 2. Concatenated UNA after missing UNZ parses into 2 interchanges cleanly.
+	concatUNA := []byte("UNB+UNOC:3+S1+R1+261209:1200+1'UNH+1+ORDERS:D:96A:UN'UNT+2+1'UNA^|.? ~UNB|UNOY^4|S2|R2|20261209^1200|2~UNH|2|ORDERS^D^96A^UN~UNT|2|2~UNZ|1|2~")
+	ics, err := ParseAll(concatUNA)
+	if err != nil || len(ics) != 2 {
+		t.Fatalf("ParseAll concatUNA failed: err=%v len=%d", err, len(ics))
+	}
+	hasMissingUNZ := false
+	for _, iss := range Validate(ics[0]) {
+		if iss.Code == "ERR_MISSING_UNZ" && iss.CONTRLCode == "4" {
+			hasMissingUNZ = true
+		}
+	}
+	if !hasMissingUNZ {
+		t.Fatalf("expected ERR_MISSING_UNZ CONTRLCode 4 on first interchange, got %+v", Validate(ics[0]))
+	}
+	if ics[1].Delimiters.ElemSep != '|' || ics[1].ControlRef != "2" {
+		t.Fatalf("expected second interchange custom UNA delimiters, got %+v ref=%q", ics[1].Delimiters, ics[1].ControlRef)
+	}
+
+	// 3. AllMessages preserves stream order when UNG..UNE precedes ungrouped UNH..UNT, and caps slice when ungrouped.
+	mixed := []byte("UNB+UNOC:3+A+B+261209:1200+1'UNG+ORDERS+A+B+261209:1200+G1+UN+D:96A'UNH+M1+ORDERS:D:96A:UN'UNT+2+M1'UNE+1+G1'UNH+M2+ORDERS:D:96A:UN'UNT+2+M2'UNZ+2+1'")
+	icMixed, err := Parse(mixed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all := icMixed.AllMessages()
+	if len(all) != 2 || all[0].MsgRef != "M1" || all[1].MsgRef != "M2" {
+		t.Fatalf("expected AllMessages stream order [M1, M2], got %+v", all)
+	}
+	icUngrp, _ := Parse([]byte("UNB+UNOC:3+A+B+261209:1200+1'UNH+M1+ORDERS:D:96A:UN'UNT+2+M1'UNZ+1+1'"))
+	ungrpMsgs := icUngrp.AllMessages()
+	if cap(ungrpMsgs) != len(ungrpMsgs) {
+		t.Fatalf("expected capped AllMessages slice len=%d cap=%d", len(ungrpMsgs), cap(ungrpMsgs))
+	}
+}
+
+func TestNIT840CONTRLCodes(t *testing.T) {
+	// Unsupported syntax -> 2; missing UNT/UNE/UNZ -> 4; charset -> 21; ref mismatch -> 28; count mismatch -> 29.
+	raw := []byte("UNB+BADS:3+S+R+261209:1200+1'UNG+ORDERS+S+R+261209:1200+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'UNT+9+WRONG'UNE+9+BADG'UNZ+9+BADIC'")
+	ic, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, iss := range Validate(ic) {
+		got[iss.Code] = iss.CONTRLCode
+	}
+	want := map[string]string{
+		"ERR_UNSUPPORTED_SYNTAX": "2",
+		"ERR_UNT_REF_MISMATCH":   "28",
+		"ERR_UNT_COUNT_MISMATCH": "29",
+		"ERR_UNE_REF_MISMATCH":   "28",
+		"ERR_UNE_COUNT_MISMATCH": "29",
+		"ERR_UNZ_REF_MISMATCH":   "28",
+		"ERR_UNZ_COUNT_MISMATCH": "29",
+	}
+	for code, wantC := range want {
+		if got[code] != wantC {
+			t.Errorf("%s CONTRLCode=%q, want %q", code, got[code], wantC)
+		}
+	}
+
+	unoaIC, _ := Parse([]byte("UNB+UNOA:3+S+R+261209:1200+1'UNH+1+ORDERS:D:96A:UN'FTX+AAI+++low'UNT+3+1'UNZ+1+1'"))
+	for _, iss := range Validate(unoaIC) {
+		if iss.Code == "ERR_CHARSET_VIOLATION" && iss.CONTRLCode != "21" {
+			t.Fatalf("expected ERR_CHARSET_VIOLATION CONTRLCode 21, got %q", iss.CONTRLCode)
+		}
+		if iss.CONTRLCode == "44" {
+			t.Fatalf("unexpected non-existent CONTRLCode 44: %+v", iss)
+		}
+	}
+}
+
+func TestNIT842CommaDecimalV4UNALessAndSummaryALC(t *testing.T) {
+	// 1. UNOY:4 with UNA:+.?*' and comma decimals in VERMAS VGM passes cleanly.
+	v4Comma := []byte("UNA:+.?*~UNB+UNOY:4+S+R+20261209:1200+1~UNH+1+VERMAS:D:16B:UN~BGM+749+V1+9~EQD+CN+CSQU3054383+45G1~MEA+AAE+VGM+KGM:24200,5~UNT+5+1~UNZ+1+1~")
+	icV4, err := Parse(v4Comma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss := Validate(icV4); len(iss) != 0 {
+		t.Fatalf("expected 0 issues for UNOY:4 comma decimal VERMAS, got %+v", iss)
+	}
+
+	// 2. UNA-less UNOC:3 with comma decimal VERMAS VGM passes cleanly.
+	noUNAComma := []byte("UNB+UNOC:3+S+R+261209:1200+1'UNH+1+VERMAS:D:16B:UN'BGM+749+V1+9'EQD+CN+CSQU3054383+45G1'MEA+AAE+VGM+KGM:24200,5'UNT+5+1'UNZ+1+1'")
+	icNoUNA, err := Parse(noUNAComma)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss := Validate(icNoUNA); len(iss) != 0 {
+		t.Fatalf("expected 0 issues for UNA-less comma decimal VERMAS, got %+v", iss)
+	}
+
+	// 3. Explicit UNA3='.' in v3 still rejects comma decimal in ParseDecimalInt64.
+	strictDot, _ := Parse([]byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'UNH+1+VERMAS:D:16B:UN'BGM+749+V1+9'EQD+CN+CSQU3054383+45G1'MEA+AAE+VGM+KGM:24200,5'UNT+5+1'UNZ+1+1'"))
+	if iss := Validate(strictDot); len(iss) == 0 || iss[0].Code != "ERR_VERMAS_MISSING_VGM" {
+		t.Fatalf("expected strict UNA3='.' v3 to reject comma VGM, got %+v", iss)
+	}
+
+	// 4. INVOIC summary ALC after UNS+S reconciles cleanly without false WARN_INVOIC_MOA_IMBALANCE.
+	invSummaryALC := []byte("UNA:+.? 'UNB+UNOC:3+S+R+261209:1200+1'UNH+1+INVOIC:D:96A:UN'BGM+380+I1+9'LIN+1++4006381333931:EN'QTY+47:1:PCE'MOA+203:100.00'UNS+S'MOA+79:100.00'ALC+C++++FREIGHT'MOA+8:25.00'MOA+125:125.00'MOA+176:0.00'MOA+77:125.00'UNT+13+1'UNZ+1+1'")
+	icInv, err := Parse(invSummaryALC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if iss := Validate(icInv); len(iss) != 0 {
+		t.Fatalf("expected 0 issues for INVOIC summary ALC, got %+v", iss)
 	}
 }

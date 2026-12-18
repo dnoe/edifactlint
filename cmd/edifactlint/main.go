@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"runtime/debug"
 	"strconv"
 	"strings"
 	"time"
@@ -19,11 +20,23 @@ import (
 )
 
 var (
-	version = "0.1.0"
+	version = "0.2.4"
 	commit  = "dev"
 )
 
-const defaultAPIEndpoint = "https://api.edifacthook.dev"
+func resolvedVersion() string {
+	if commit == "dev" {
+		if info, ok := debug.ReadBuildInfo(); ok && info.Main.Version != "" && info.Main.Version != "(devel)" {
+			return strings.TrimPrefix(info.Main.Version, "v")
+		}
+	}
+	return version
+}
+
+const (
+	defaultAPIEndpoint = "https://api.edifacthook.dev"
+	maxCLIInputBytes   = 20 << 20
+)
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, &http.Client{Timeout: 30 * time.Second}))
@@ -39,7 +52,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *h
 	}
 	switch args[0] {
 	case "-v", "--version", "version":
-		fmt.Fprintf(stdout, "edifactlint %s (%s)\n", version, commit)
+		fmt.Fprintf(stdout, "edifactlint %s (%s)\n", resolvedVersion(), commit)
 		return 0
 	case "-h", "--help", "help":
 		printUsage(stdout)
@@ -76,7 +89,7 @@ Usage:
   edifactlint tree [file]
   edifactlint explain [--json] <query>
   edifactlint redact [--keep TAGS] [-o out] [file]
-  edifactlint parse --api [--ack contrl|aperak|none] [--format domain|dcsa] [--strict] [--endpoint URL] [--spend-cap USD] [file]
+  edifactlint parse --api [--ack contrl|aperak|none] [--ack-detail standard|extended] [--format domain|dcsa] [--strict] [--endpoint URL] [--spend-cap USD] [file]
   edifactlint generate --api [--endpoint URL] [--spend-cap USD] [file.json]
   edifactlint mcp
   edifactlint version
@@ -88,11 +101,74 @@ Exit codes:
   3  API spend cap reached (429) or invalid/missing API key (401)`)
 }
 
-func readInput(args []string, stdin io.Reader) ([]byte, error) {
-	if len(args) == 0 || args[0] == "-" {
-		return io.ReadAll(io.LimitReader(stdin, 20<<20))
+func parseInterspersed(fs *flag.FlagSet, args []string) error {
+	var flagArgs, posArgs []string
+	sawDoubleDash := false
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			sawDoubleDash = true
+			posArgs = append(posArgs, args[i+1:]...)
+			break
+		}
+		if len(a) > 1 && a[0] == '-' {
+			name := strings.TrimPrefix(a[1:], "-")
+			if eq := strings.IndexByte(name, '='); eq >= 0 {
+				flagArgs = append(flagArgs, a)
+				continue
+			}
+			flagArgs = append(flagArgs, a)
+			if f := fs.Lookup(name); f != nil {
+				if bf, ok := f.Value.(interface{ IsBoolFlag() bool }); !ok || !bf.IsBoolFlag() {
+					if i+1 < len(args) {
+						i++
+						flagArgs = append(flagArgs, args[i])
+					}
+				}
+			}
+			continue
+		}
+		posArgs = append(posArgs, a)
 	}
-	return os.ReadFile(args[0])
+	reordered := make([]string, 0, len(flagArgs)+len(posArgs)+1)
+	reordered = append(reordered, flagArgs...)
+	if sawDoubleDash {
+		reordered = append(reordered, "--")
+	}
+	reordered = append(reordered, posArgs...)
+	return fs.Parse(reordered)
+}
+
+func readInput(args []string, stdin io.Reader) ([]byte, error) {
+	if len(args) > 1 {
+		return nil, fmt.Errorf("unexpected extra argument %q (expected at most one input file)", args[1])
+	}
+	if len(args) == 0 || args[0] == "-" {
+		data, err := io.ReadAll(io.LimitReader(stdin, maxCLIInputBytes+1))
+		if err != nil {
+			return nil, err
+		}
+		if len(data) > maxCLIInputBytes {
+			return nil, fmt.Errorf("%w: stdin input exceeds %d bytes", envelope.ErrLimitsExceeded, maxCLIInputBytes)
+		}
+		return data, nil
+	}
+	f, err := os.Open(args[0])
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	if info, statErr := f.Stat(); statErr == nil && info.Mode().IsRegular() && info.Size() > maxCLIInputBytes {
+		return nil, fmt.Errorf("%w: file size %d exceeds %d bytes", envelope.ErrLimitsExceeded, info.Size(), maxCLIInputBytes)
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxCLIInputBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxCLIInputBytes {
+		return nil, fmt.Errorf("%w: file size exceeds %d bytes", envelope.ErrLimitsExceeded, maxCLIInputBytes)
+	}
+	return data, nil
 }
 
 func writeOutput(outPath string, data []byte, stdout io.Writer) error {
@@ -107,11 +183,22 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON diagnostics")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
+		if errors.Is(err, envelope.ErrLimitsExceeded) {
+			if *jsonOut {
+				_ = json.NewEncoder(stdout).Encode(map[string]any{
+					"ok":    false,
+					"error": err.Error(),
+				})
+			} else {
+				fmt.Fprintf(stderr, "FAIL: %v\n", err)
+			}
+			return 1
+		}
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
@@ -177,11 +264,15 @@ func cmdFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	single := fs.Bool("single-line", false, "emit single-line EDIFACT stream without newlines")
 	outPath := fs.String("o", "", "output file path")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
+		if errors.Is(err, envelope.ErrLimitsExceeded) {
+			fmt.Fprintf(stderr, "format error: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
@@ -200,11 +291,15 @@ func cmdFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tree", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
+		if errors.Is(err, envelope.ErrLimitsExceeded) {
+			fmt.Fprintf(stderr, "parse error: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
@@ -254,7 +349,7 @@ func cmdExplain(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("explain", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if fs.NArg() == 0 {
@@ -280,11 +375,15 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	keep := fs.String("keep", "", "comma-separated uppercase segment tags to keep unredacted")
 	outPath := fs.String("o", "", "output file path")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
+		if errors.Is(err, envelope.ErrLimitsExceeded) {
+			fmt.Fprintf(stderr, "redact error: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
@@ -327,11 +426,12 @@ func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClie
 	fs.SetOutput(stderr)
 	useAPI := fs.Bool("api", false, "call hosted edifacthook API")
 	ackType := fs.String("ack", "contrl", "acknowledgment type (contrl, aperak, none)")
+	ackDetail := fs.String("ack-detail", "", "acknowledgment detail level (standard, extended)")
 	format := fs.String("format", "domain", "output format (domain, dcsa)")
 	strict := fs.Bool("strict", false, "strict validation mode")
 	endpoint := fs.String("endpoint", "", "API base URL (overrides EDIFACTHOOK_API_URL)")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header value")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if !*useAPI {
@@ -345,6 +445,10 @@ func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClie
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
+		if errors.Is(err, envelope.ErrLimitsExceeded) {
+			fmt.Fprintf(stderr, "parse error: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
@@ -352,6 +456,9 @@ func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClie
 	q := url.Values{}
 	if *ackType != "" {
 		q.Set("ack", *ackType)
+	}
+	if strings.TrimSpace(*ackDetail) != "" {
+		q.Set("ack_detail", strings.TrimSpace(*ackDetail))
 	}
 	if *format != "" {
 		q.Set("format", *format)
@@ -369,7 +476,7 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, httpC
 	useAPI := fs.Bool("api", false, "call hosted edifacthook API")
 	endpoint := fs.String("endpoint", "", "API base URL (overrides EDIFACTHOOK_API_URL)")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header value")
-	if err := fs.Parse(args); err != nil {
+	if err := parseInterspersed(fs, args); err != nil {
 		return 2
 	}
 	if !*useAPI {
@@ -383,6 +490,10 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, httpC
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
+		if errors.Is(err, envelope.ErrLimitsExceeded) {
+			fmt.Fprintf(stderr, "generate error: %v\n", err)
+			return 1
+		}
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
@@ -521,7 +632,7 @@ func evalMCPItem(raw []byte, httpClient *http.Client) (mcpResponse, bool) {
 			Result: map[string]any{
 				"protocolVersion": "2024-11-05",
 				"capabilities":    map[string]any{"tools": map[string]any{}},
-				"serverInfo":      map[string]any{"name": "edifactlint", "version": version},
+				"serverInfo":      map[string]any{"name": "edifactlint", "version": resolvedVersion()},
 			},
 		}, true
 	case "ping":
@@ -600,10 +711,11 @@ func mcpToolsList() []map[string]any {
 				"type":     "object",
 				"required": []string{"payload"},
 				"properties": map[string]any{
-					"payload": map[string]any{"type": "string"},
-					"ack":     map[string]any{"type": "string", "enum": []string{"contrl", "aperak", "none"}},
-					"format":  map[string]any{"type": "string", "enum": []string{"domain", "dcsa"}},
-					"strict":  map[string]any{"type": "boolean"},
+					"payload":    map[string]any{"type": "string"},
+					"ack":        map[string]any{"type": "string", "enum": []string{"contrl", "aperak", "none"}},
+					"ack_detail": map[string]any{"type": "string", "enum": []string{"standard", "extended"}},
+					"format":     map[string]any{"type": "string", "enum": []string{"domain", "dcsa"}},
+					"strict":     map[string]any{"type": "boolean"},
 				},
 			},
 		},
@@ -625,8 +737,9 @@ func mcpToolsList() []map[string]any {
 				"type":     "object",
 				"required": []string{"payload"},
 				"properties": map[string]any{
-					"payload": map[string]any{"type": "string"},
-					"type":    map[string]any{"type": "string", "enum": []string{"contrl", "aperak"}},
+					"payload":    map[string]any{"type": "string"},
+					"type":       map[string]any{"type": "string", "enum": []string{"contrl", "aperak"}},
+					"ack_detail": map[string]any{"type": "string", "enum": []string{"standard", "extended"}},
 				},
 			},
 		},
@@ -735,7 +848,7 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 	case "edifact_parse", "edifact_generate", "edifact_ack":
 		apiKey := strings.TrimSpace(os.Getenv("EDIFACTHOOK_API_KEY"))
 		if apiKey == "" {
-			return mcpTextResult("EDIFACTHOOK_API_KEY is not configured. Obtain a free 100-unit/month sandbox API key at https://edifacthook.dev (or $9/mo for 1,500 units/mo + unrestricted OEM embedding) and set EDIFACTHOOK_API_KEY in your MCP environment.", true), nil
+			return mcpTextResult("EDIFACTHOOK_API_KEY is not configured. Obtain a free 100-unit/month sandbox API key at https://edifacthook.dev ($39/mo Metered Pro with 2,500 units/mo internal use, or $199/mo Platform / OEM with 50,000 units/mo + unrestricted OEM embedding) and set EDIFACTHOOK_API_KEY in your MCP environment.", true), nil
 		}
 		base := apiEndpoint("")
 		var reqURL, contentType string
@@ -743,10 +856,11 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 		switch name {
 		case "edifact_parse":
 			var a struct {
-				Payload string `json:"payload"`
-				Ack     string `json:"ack"`
-				Format  string `json:"format"`
-				Strict  bool   `json:"strict"`
+				Payload   string `json:"payload"`
+				Ack       string `json:"ack"`
+				AckDetail string `json:"ack_detail"`
+				Format    string `json:"format"`
+				Strict    bool   `json:"strict"`
 			}
 			if err := json.Unmarshal(rawArgs, &a); err != nil || a.Payload == "" {
 				return nil, &mcpError{Code: -32602, Message: "missing payload"}
@@ -754,6 +868,9 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 			q := url.Values{}
 			if a.Ack != "" {
 				q.Set("ack", a.Ack)
+			}
+			if a.AckDetail != "" {
+				q.Set("ack_detail", a.AckDetail)
 			}
 			if a.Format != "" {
 				q.Set("format", a.Format)
@@ -776,17 +893,23 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 			body = []byte(a.JSONPayload)
 		case "edifact_ack":
 			var a struct {
-				Payload string `json:"payload"`
-				Type    string `json:"type"`
+				Payload   string `json:"payload"`
+				Type      string `json:"type"`
+				AckDetail string `json:"ack_detail"`
 			}
 			if err := json.Unmarshal(rawArgs, &a); err != nil || a.Payload == "" {
 				return nil, &mcpError{Code: -32602, Message: "missing payload"}
 			}
+			q := url.Values{}
 			t := a.Type
 			if t == "" {
 				t = "contrl"
 			}
-			reqURL = base + "/v1/ack?type=" + url.QueryEscape(t)
+			q.Set("type", t)
+			if a.AckDetail != "" {
+				q.Set("ack_detail", a.AckDetail)
+			}
+			reqURL = base + "/v1/ack?" + q.Encode()
 			contentType = "text/plain; charset=utf-8"
 			body = []byte(a.Payload)
 		}

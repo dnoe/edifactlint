@@ -71,7 +71,7 @@ func Explain(query string) (ExplainResult, bool) {
 		}
 	}
 
-	// 3. 18-digit SSCC-18 or 13/14-digit GTIN/GLN
+	// 3. 18-digit SSCC-18 or 8/12/13/14-digit GTIN/GLN
 	if norm, ok := ValidateSSCC18(clean); len(clean) == 18 || (len(clean) == 20 && strings.HasPrefix(clean, "00")) {
 		cd, err := ComputeGS1Mod10(norm[:17])
 		if err == nil {
@@ -88,6 +88,33 @@ func Explain(query string) (ExplainResult, bool) {
 					"normalized_sscc18":    norm,
 					"expected_check_digit": string(cd),
 					"valid":                fmt.Sprintf("%t", ok),
+				},
+			}, true
+		}
+	}
+	if (len(clean) == 8 || len(clean) == 12 || len(clean) == 13 || len(clean) == 14) && isAllASCIIDigits(clean) {
+		cd, err := ComputeGS1Mod10(clean[:len(clean)-1])
+		if err == nil {
+			valid := clean[len(clean)-1] == cd
+			status := "VALID"
+			if !valid {
+				status = fmt.Sprintf("INVALID (got %c, expected %c)", clean[len(clean)-1], cd)
+			}
+			label := fmt.Sprintf("GS1 GTIN-%d", len(clean))
+			if len(clean) == 13 {
+				label = "GS1 GTIN-13 / GLN-13"
+			}
+			return ExplainResult{
+				Query:       q,
+				Category:    "gs1_gtin_gln",
+				Title:       fmt.Sprintf("%s %s — %s", label, clean, status),
+				Description: fmt.Sprintf("%s Modulo-10 check digit %c (expected %c).", label, clean[len(clean)-1], cd),
+				Details: map[string]string{
+					"normalized":           clean,
+					"digits":               fmt.Sprintf("%d", len(clean)),
+					"check_digit":          string(clean[len(clean)-1]),
+					"expected_check_digit": string(cd),
+					"valid":                fmt.Sprintf("%t", valid),
 				},
 			}, true
 		}
@@ -137,6 +164,18 @@ func Explain(query string) (ExplainResult, bool) {
 	return ExplainResult{}, false
 }
 
+func isAllASCIIDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
 var contrlActionCodes = map[string]string{
 	"4": "This level and all lower levels rejected (interchange, functional group, or message contains syntax errors).",
 	"7": "This level acknowledged (interchange, functional group, or message syntactically accepted; non-fatal warnings may still be reported).",
@@ -144,49 +183,50 @@ var contrlActionCodes = map[string]string{
 }
 
 var contrlErrorCodes = map[string]string{
-	"1":  "UNA service string advice not valid.",
+	"1":  "UNA service string advice not valid / not supported.",
 	"2":  "Syntax version or level not supported.",
 	"3":  "Message version/release not supported.",
-	"4":  "Service segment missing.",
-	"5":  "Interchange recipient not valid.",
-	"6":  "Interchange sender not valid.",
-	"7":  "Duplicate interchange / message reference.",
-	"12": "Invalid value (check digit, code list, reference mismatch, or format violation).",
+	"4":  "Service segment missing (UNT, UNE, or UNZ).",
+	"5":  "Trailer check in error.",
+	"6":  "Data segment missing.",
+	"7":  "Interchange recipient not actual recipient.",
+	"12": "Invalid value (check digit, code list, or format violation).",
 	"13": "Missing mandatory segment or data element.",
 	"14": "Value not supported in this position.",
 	"15": "Not supported in this position.",
 	"16": "Too many constituents (elements or components exceed maximum).",
-	"17": "Unspecified error.",
-	"18": "Unspecified reference error.",
+	"17": "No agreement.",
+	"18": "Unspecified error.",
 	"19": "Invalid decimal notation.",
 	"20": "Character invalid as service character.",
-	"21": "Invalid character(s).",
+	"21": "Invalid character(s) for active syntax repertoire (e.g. lowercase in UNOA or NUL/invalid UTF-8 in UNOY).",
 	"22": "Invalid service character(s).",
 	"23": "Unknown interchange sender.",
 	"24": "Too old.",
 	"25": "Test indicator not supported.",
 	"26": "Duplicate detected.",
 	"27": "Security function not supported.",
-	"28": "Syntax version or level (UNB S001) not supported.",
-	"29": "References do not match (UNB/UNZ, UNG/UNE, or UNH/UNT).",
-	"30": "Too many repetitions.",
-	"31": "Too many segments.",
-	"32": "Trailing delimiter / too many data elements.",
-	"33": "Too few data elements.",
-	"35": "Too many sub-elements / components.",
-	"36": "Too few sub-elements / components.",
-	"37": "Invalid character(s) for active syntax level (e.g. lowercase in UNOA).",
-	"39": "Segment or message control count mismatch (UNT01, UNE01, or UNZ01).",
-	"40": "Data element too long.",
-	"41": "Data element too short.",
-	"42": "Permanent error.",
-	"43": "Transient error.",
-	"44": "Missing trailer segment (UNT, UNE, or UNZ).",
+	"28": "References do not match (UNB/UNZ, UNG/UNE, or UNH/UNT).",
+	"29": "Control count does not match number of instances received (UNT01, UNE01, or UNZ01).",
+	"30": "Functional groups and messages mixed.",
+	"31": "More than one message type in group.",
+	"32": "Lower level empty.",
+	"33": "Invalid occurrence outside message or group.",
+	"34": "Nesting indicator not allowed.",
+	"35": "Too many segment repetitions.",
+	"36": "Too many segment group repetitions.",
+	"37": "Invalid type of character(s).",
+	"38": "Missing digit in front of decimal sign.",
+	"39": "Data element too long.",
+	"40": "Data element too short.",
+	"41": "Permanent communication network error.",
+	"42": "Temporary communication network error.",
+	"43": "Unknown interchange recipient.",
 }
 
 var edifactCharsets = map[string]string{
-	"UNOA": "Level A: Uppercase A-Z, digits 0-9, space, and restricted ISO 9735 Level A punctuation (. , - ( ) / = plus escaped service characters : + ' ?). Lowercase letters and Level B punctuation (! \" % & * ; < >) are syntax errors (CONTRL code 37).",
-	"UNOB": "Level B: Uppercase A-Z, lowercase a-z, digits 0-9, space, Level A punctuation, and Level B punctuation (! \" % & * ; < >). Control characters, bytes >= 0x80, and symbols like # $ @ [ \\ ] ^ _ { | } ~ are syntax errors (CONTRL code 37).",
+	"UNOA": "Level A: Uppercase A-Z, digits 0-9, space, and restricted ISO 9735 Level A punctuation (. , - ( ) / = plus escaped service characters : + ' ?). Lowercase letters and Level B punctuation (! \" % & * ; < >) are syntax errors (CONTRL code 21).",
+	"UNOB": "Level B: Uppercase A-Z, lowercase a-z, digits 0-9, space, Level A punctuation, and Level B punctuation (! \" % & * ; < >). Control characters, bytes >= 0x80, and symbols like # $ @ [ \\ ] ^ _ { | } ~ are syntax errors (CONTRL code 21).",
 	"UNOC": "Level C: ISO/IEC 8859-1 Latin-1 character set (accented European characters supported).",
 	"UNOD": "Level D: ISO/IEC 8859-2 Latin-2 character set (Central/Eastern European characters).",
 	"UNOE": "Level E: ISO/IEC 8859-5 Cyrillic character set.",
@@ -215,7 +255,11 @@ var edifactMessageTypes = map[string]string{
 	"VERMAS": "SOLAS Verified Gross Mass (SMDG D16B) — BGM+749, NAD+SPC signatory, EQD+CN, RFF+SM1/SM2, MEA+AAE+VGM.",
 	"IFTMIN": "Forwarding & Bill of Lading Instruction (D00B/D13B) — TDT+20, LOC+9/11/88/7, NAD CZ/CN/N1/FW, GID/SGP.",
 	"IFTSTA": "Multimodal Shipment Status (D00B/D13B) — CNI consignment, STS status 21/24/48/71, DTM, LOC, EQD+CN.",
-	"CONTRL": "ISO 9735 Syntax & Service Report — UCI/UCM/UCS/UCD acknowledgment.",
+	"REMADV": "Remittance Advice (EANCOM D96A/D01B) — BGM 481, DOC+380/381 invoice/credit references, AJT adjustments, MOA+9/12/77.",
+	"PRICAT": "Price/Sales Catalogue (EANCOM D96A/D01B) — BGM+9, PGI price group, LIN item, PRI+AAA/AAB, CUX, DTM.",
+	"INVRPT": "Inventory Report (EANCOM D96A/D01B) — BGM+35, LIN item, QTY+145/156/198 stock levels, LOC+14/18, DTM.",
+	"SLSRPT": "Sales Data Report (EANCOM D96A/D01B) — BGM+396, LOC+162 store/point-of-sale, LIN item, QTY+61/153, MOA+38.",
+	"CONTRL": "ISO 9735 Syntax & Service Report — UCI/UCF/UCM/UCS/UCD acknowledgment.",
 	"APERAK": "Application Error & Acknowledgment — BGM AP/CA/RE, RFF, ERC application error codes, FTX diagnostic text.",
 }
 
@@ -227,6 +271,18 @@ var edifactSegments = map[string]string{
 	"UNT":     "Message Trailer: UNT01 inclusive segment count from UNH through UNT; UNT02 must match UNH01.",
 	"UNE":     "Functional Group Trailer: UNE01 message count in group; UNE02 must match UNG05.",
 	"UNZ":     "Interchange Trailer: UNZ01 top-level message (or group) count; UNZ02 must match UNB05.",
+	"UCI":     "Interchange Response (CONTRL): interchange control ref, S002/S003, action code (4/7/8), syntax error code (0085).",
+	"UCF":     "Functional Group Response (CONTRL): group ref, S006/S007, action code (4/7), syntax error code (0085).",
+	"UCM":     "Message Response (CONTRL): message ref, S009, action code (4/7), syntax error code (0085).",
+	"UCS":     "Segment Error Indication (CONTRL): segment position in message + syntax error code (0085).",
+	"UCD":     "Data Element Error Indication (CONTRL): syntax error code (0085) + element:component position.",
+	"ERC":     "Application Error Information (APERAK): C901 application error code.",
+	"FTX":     "Free Text: text subject qualifier (AAI/AAO) + C108 up to five 70-char text components.",
+	"RFF":     "Reference: C506 qualifier (ON order, ACE ack, ACW message, VA VAT, FC fiscal, BN booking) + value.",
+	"QTY":     "Quantity: C186 qualifier (12 despatch, 47 invoiced, 48 received, 61 return, 145/156 stock) + value + UOM.",
+	"PRI":     "Price Details: C509 qualifier (AAA net, AAB gross) + unit price + price basis/UOM.",
+	"DOC":     "Document/Message Details (REMADV): C002 document name code (380 invoice, 381 credit note) + document number.",
+	"AJT":     "Adjustment Details (REMADV): adjustment reason code (4465) + line item number.",
 	"BGM":     "Beginning of Message: document type code (e.g. 220 ORDERS, 351 DESADV, 380 INVOIC, 749 VERMAS), doc number, function code.",
 	"DTM":     "Date/Time/Period: qualifier (137 doc date, 2 delivery, 7 event, 798 VGM date) + value + format code (102 CCYYMMDD, 203 CCYYMMDDHHMM).",
 	"NAD":     "Name & Address: party qualifier (BY, SU, DP, IV, CZ, CN, CA, SPC) + party ID (agency 9 = GS1 GLN-13).",

@@ -3,7 +3,7 @@
   "name": "io.github.dnoe/edifactlint",
   "title": "EDIFACTLint (UN/EDIFACT & SMDG)",
   "description": "UN/EDIFACT & SMDG container EDI linter, ISO 6346 container check & MCP server.",
-  "version": "0.2.2",
+  "version": "0.2.4",
   "websiteUrl": "https://edifacthook.dev",
   "repository": {
     "url": "https://github.com/dnoe/edifactlint",
@@ -12,7 +12,7 @@
   "packages": [
     {
       "registryType": "oci",
-      "identifier": "ghcr.io/dnoe/edifactlint:0.2.2",
+      "identifier": "ghcr.io/dnoe/edifactlint:0.2.4",
       "runtimeHint": "docker",
       "transport": {
         "type": "stdio"
