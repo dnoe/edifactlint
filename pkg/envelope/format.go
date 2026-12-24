@@ -22,7 +22,15 @@ func Format(raw []byte, singleLine bool) ([]byte, error) {
 			}
 		}
 		for _, seg := range ic.Segments {
-			out.Write(seg.Raw)
+			if singleLine && (bytes.IndexByte(seg.Raw, '\r') >= 0 || bytes.IndexByte(seg.Raw, '\n') >= 0) {
+				for _, b := range seg.Raw {
+					if b != '\r' && b != '\n' {
+						out.WriteByte(b)
+					}
+				}
+			} else {
+				out.Write(seg.Raw)
+			}
 			if !singleLine {
 				out.WriteByte('\n')
 			}

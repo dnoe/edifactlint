@@ -11,6 +11,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -123,6 +124,15 @@ func Run(ctx context.Context, cfg Config) (*SuiteReport, error) {
 	}
 	if strings.TrimSpace(cfg.UserAgent) == "" {
 		cfg.UserAgent = "edifactconform/0.1.0"
+	}
+
+	if strings.TrimSpace(cfg.TestdataDir) != "" {
+		if info, statErr := os.Stat(cfg.TestdataDir); statErr != nil || !info.IsDir() {
+			if statErr != nil {
+				return nil, fmt.Errorf("testdata-dir %q: %w", cfg.TestdataDir, statErr)
+			}
+			return nil, fmt.Errorf("testdata-dir %q is not a directory", cfg.TestdataDir)
+		}
 	}
 
 	loader := newCorpusLoader(cfg.TestdataDir)
@@ -269,8 +279,15 @@ func doReq(ctx context.Context, cfg Config, method, fullURL, contentType string,
 		return 0, nil, nil, err
 	}
 	defer resp.Body.Close()
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
-	return resp.StatusCode, resp.Header, respBytes, err
+	const maxAPIRespBytes = 20 << 20
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIRespBytes+1))
+	if err != nil {
+		return resp.StatusCode, resp.Header, nil, err
+	}
+	if len(respBytes) > maxAPIRespBytes {
+		return resp.StatusCode, resp.Header, nil, fmt.Errorf("response body exceeds %d bytes", maxAPIRespBytes)
+	}
+	return resp.StatusCode, resp.Header, respBytes, nil
 }
 
 func fetchUsage(ctx context.Context, cfg Config) (*UsageSnapshot, error) {

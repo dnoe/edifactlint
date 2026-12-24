@@ -16,7 +16,21 @@
       "runtimeHint": "docker",
       "transport": {
         "type": "stdio"
-      }
+      },
+      "environmentVariables": [
+        {
+          "name": "EDIFACTHOOK_API_KEY",
+          "description": "Optional API key for hosted /v1/parse, /v1/generate, and /v1/ack tools (free sandbox key at https://edifacthook.dev)",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "EDIFACTHOOK_API_URL",
+          "description": "Optional override for hosted API base URL (default https://api.edifacthook.dev)",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
     }
   ]
 }

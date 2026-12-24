@@ -72,7 +72,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *h
 	case "generate":
 		return cmdGenerate(args[1:], stdin, stdout, stderr, httpClient)
 	case "mcp":
-		return cmdMCP(stdin, stdout, stderr, httpClient)
+		return cmdMCP(args[1:], stdin, stdout, stderr, httpClient)
 	default:
 		fmt.Fprintf(stderr, "edifactlint: unknown command %q\n", args[0])
 		printUsage(stderr)
@@ -184,6 +184,9 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON diagnostics")
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
@@ -215,7 +218,7 @@ func cmdCheck(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	var allIssues []envelope.Issue
+	allIssues := make([]envelope.Issue, 0)
 	msgCount := 0
 	grpCount := 0
 	for _, ic := range ics {
@@ -265,6 +268,9 @@ func cmdFmt(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	single := fs.Bool("single-line", false, "emit single-line EDIFACT stream without newlines")
 	outPath := fs.String("o", "", "output file path")
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
@@ -292,6 +298,9 @@ func cmdTree(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("tree", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
@@ -350,6 +359,9 @@ func cmdExplain(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	jsonOut := fs.Bool("json", false, "output JSON")
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if fs.NArg() == 0 {
@@ -376,6 +388,9 @@ func cmdRedact(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	keep := fs.String("keep", "", "comma-separated uppercase segment tags to keep unredacted")
 	outPath := fs.String("o", "", "output file path")
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
@@ -421,6 +436,19 @@ func apiEndpoint(flagVal string) string {
 	return defaultAPIEndpoint
 }
 
+func validateAPIEndpoint(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(raw), "/"))
+	if err != nil || u.Scheme == "" || u.Host == "" {
+		return "", fmt.Errorf("invalid API endpoint %q", raw)
+	}
+	host := u.Hostname()
+	isLoopback := host == "localhost" || host == "127.0.0.1" || host == "::1"
+	if u.Scheme != "https" && !(u.Scheme == "http" && isLoopback) {
+		return "", fmt.Errorf("refusing to send API key over insecure scheme %q (use https://)", u.Scheme)
+	}
+	return u.String(), nil
+}
+
 func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
 	fs := flag.NewFlagSet("parse", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -432,6 +460,9 @@ func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClie
 	endpoint := fs.String("endpoint", "", "API base URL (overrides EDIFACTHOOK_API_URL)")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header value")
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if !*useAPI {
@@ -442,6 +473,11 @@ func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClie
 	if apiKey == "" {
 		fmt.Fprintln(stderr, "EDIFACTHOOK_API_KEY is not set; get a free 100-unit/mo sandbox key at https://edifacthook.dev")
 		return 3
+	}
+	base, err := validateAPIEndpoint(apiEndpoint(*endpoint))
+	if err != nil {
+		fmt.Fprintf(stderr, "endpoint error: %v\n", err)
+		return 2
 	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
@@ -466,7 +502,7 @@ func cmdParse(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClie
 	if *strict {
 		q.Set("strict", "true")
 	}
-	reqURL := apiEndpoint(*endpoint) + "/v1/parse?" + q.Encode()
+	reqURL := base + "/v1/parse?" + q.Encode()
 	return callHostedAPI(reqURL, "text/plain; charset=utf-8", raw, apiKey, *spendCap, stdout, stderr, httpClient)
 }
 
@@ -477,6 +513,9 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, httpC
 	endpoint := fs.String("endpoint", "", "API base URL (overrides EDIFACTHOOK_API_URL)")
 	spendCap := fs.String("spend-cap", "", "optional X-Spend-Cap-USD header value")
 	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if !*useAPI {
@@ -488,6 +527,11 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, httpC
 		fmt.Fprintln(stderr, "EDIFACTHOOK_API_KEY is not set; get a free 100-unit/mo sandbox key at https://edifacthook.dev")
 		return 3
 	}
+	base, err := validateAPIEndpoint(apiEndpoint(*endpoint))
+	if err != nil {
+		fmt.Fprintf(stderr, "endpoint error: %v\n", err)
+		return 2
+	}
 	raw, err := readInput(fs.Args(), stdin)
 	if err != nil {
 		if errors.Is(err, envelope.ErrLimitsExceeded) {
@@ -497,7 +541,7 @@ func cmdGenerate(args []string, stdin io.Reader, stdout, stderr io.Writer, httpC
 		fmt.Fprintf(stderr, "read error: %v\n", err)
 		return 2
 	}
-	reqURL := apiEndpoint(*endpoint) + "/v1/generate"
+	reqURL := base + "/v1/generate"
 	return callHostedAPI(reqURL, "application/json", raw, apiKey, *spendCap, stdout, stderr, httpClient)
 }
 
@@ -518,7 +562,16 @@ func callHostedAPI(reqURL, contentType string, body []byte, apiKey, spendCap str
 		return 2
 	}
 	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+	const maxAPIRespBytes = 20 << 20
+	respBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIRespBytes+1))
+	if err != nil {
+		fmt.Fprintf(stderr, "response read error: %v\n", err)
+		return 2
+	}
+	if len(respBody) > maxAPIRespBytes {
+		fmt.Fprintf(stderr, "response error: body exceeds %d bytes\n", maxAPIRespBytes)
+		return 2
+	}
 
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusTooManyRequests {
 		_, _ = stderr.Write(respBody)
@@ -570,13 +623,49 @@ type mcpError struct {
 	Message string `json:"message"`
 }
 
-func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
-	scanner := bufio.NewScanner(stdin)
-	scanner.Buffer(make([]byte, 64<<10), 16<<20)
+func cmdMCP(args []string, stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) int {
+	fs := flag.NewFlagSet("mcp", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	if err := parseInterspersed(fs, args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	const maxMCPLineBytes = 16 << 20
+	reader := bufio.NewReaderSize(stdin, 64<<10)
 	enc := json.NewEncoder(stdout)
 
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
+	for {
+		var buf bytes.Buffer
+		oversized := false
+		for {
+			chunk, isPrefix, err := reader.ReadLine()
+			if err != nil {
+				if errors.Is(err, io.EOF) {
+					if buf.Len() == 0 && !oversized {
+						return 0
+					}
+					break
+				}
+				fmt.Fprintf(stderr, "mcp read error: %v\n", err)
+				return 2
+			}
+			if buf.Len()+len(chunk) > maxMCPLineBytes {
+				oversized = true
+				buf.Reset()
+			} else if !oversized {
+				buf.Write(chunk)
+			}
+			if !isPrefix {
+				break
+			}
+		}
+		if oversized {
+			_ = enc.Encode(mcpResponse{JSONRPC: "2.0", ID: json.RawMessage("null"), Error: &mcpError{Code: -32600, Message: "request line exceeds maximum size"}})
+			continue
+		}
+		line := bytes.TrimSpace(buf.Bytes())
 		if len(line) == 0 {
 			continue
 		}
@@ -601,11 +690,6 @@ func cmdMCP(stdin io.Reader, stdout, stderr io.Writer, httpClient *http.Client) 
 			_ = enc.Encode(resp)
 		}
 	}
-	if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) {
-		fmt.Fprintf(stderr, "mcp read error: %v\n", err)
-		return 2
-	}
-	return 0
 }
 
 func evalMCPItem(raw []byte, httpClient *http.Client) (mcpResponse, bool) {
@@ -767,7 +851,7 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 			b, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
 			return mcpTextResult(string(b), true), nil
 		}
-		var issues []envelope.Issue
+		issues := make([]envelope.Issue, 0)
 		for _, ic := range ics {
 			issues = append(issues, envelope.Validate(ic)...)
 		}
@@ -797,7 +881,14 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 			return mcpTextResult("parse error: "+err.Error(), true), nil
 		}
 		var out strings.Builder
+		hasErr := false
 		for _, ic := range ics {
+			issues := envelope.Validate(ic)
+			for _, iss := range issues {
+				if iss.Severity == "error" {
+					hasErr = true
+				}
+			}
 			msgs := ic.AllMessages()
 			for i := range msgs {
 				msg := msgs[i]
@@ -807,11 +898,16 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 					out.WriteString(envelope.RenderBAPLIEASCII(&msg))
 				}
 			}
+			for _, iss := range issues {
+				if iss.Severity == "error" || iss.Severity == "warning" {
+					fmt.Fprintf(&out, "[%s] %s: %s\n", strings.ToUpper(iss.Severity), iss.Code, iss.Message)
+				}
+			}
 		}
 		if out.Len() == 0 {
-			return mcpTextResult("No DESADV or BAPLIE messages found.", false), nil
+			return mcpTextResult("No DESADV or BAPLIE messages found.", hasErr), nil
 		}
-		return mcpTextResult(out.String(), false), nil
+		return mcpTextResult(out.String(), hasErr), nil
 
 	case "edifact_explain":
 		var a struct {
@@ -850,7 +946,10 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 		if apiKey == "" {
 			return mcpTextResult("EDIFACTHOOK_API_KEY is not configured. Obtain a free 100-unit/month sandbox API key at https://edifacthook.dev ($39/mo Metered Pro with 2,500 units/mo internal use, or $199/mo Platform / OEM with 50,000 units/mo + unrestricted OEM embedding) and set EDIFACTHOOK_API_KEY in your MCP environment.", true), nil
 		}
-		base := apiEndpoint("")
+		base, err := validateAPIEndpoint(apiEndpoint(""))
+		if err != nil {
+			return mcpTextResult("endpoint error: "+err.Error(), true), nil
+		}
 		var reqURL, contentType string
 		var body []byte
 		switch name {
@@ -924,7 +1023,14 @@ func executeMCPTool(name string, rawArgs json.RawMessage, httpClient *http.Clien
 			return mcpTextResult("http error: "+err.Error(), true), nil
 		}
 		defer resp.Body.Close()
-		respBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 20<<20))
+		const maxAPIRespBytes = 20 << 20
+		respBytes, err := io.ReadAll(io.LimitReader(resp.Body, maxAPIRespBytes+1))
+		if err != nil {
+			return mcpTextResult("response read error: "+err.Error(), true), nil
+		}
+		if len(respBytes) > maxAPIRespBytes {
+			return mcpTextResult(fmt.Sprintf("response error: body exceeds %d bytes", maxAPIRespBytes), true), nil
+		}
 		return mcpTextResult(string(respBytes), resp.StatusCode < 200 || resp.StatusCode >= 300), nil
 	default:
 		return nil, &mcpError{Code: -32601, Message: "unknown tool: " + name}

@@ -145,6 +145,28 @@ func FormatDecimalInt64(val int64, decMark byte, scale int) string {
 		mag = uint64(val)
 	}
 
+	if scale > 18 {
+		digits := fmt.Sprintf("%d", mag)
+		var b strings.Builder
+		if neg {
+			b.WriteByte('-')
+		}
+		if len(digits) <= scale {
+			b.WriteByte('0')
+			b.WriteByte(decMark)
+			for i := 0; i < scale-len(digits); i++ {
+				b.WriteByte('0')
+			}
+			b.WriteString(digits)
+		} else {
+			split := len(digits) - scale
+			b.WriteString(digits[:split])
+			b.WriteByte(decMark)
+			b.WriteString(digits[split:])
+		}
+		return b.String()
+	}
+
 	pow := uint64(1)
 	for i := 0; i < scale; i++ {
 		pow *= 10

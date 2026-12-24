@@ -47,36 +47,45 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           provenance: false
-          tags: |
-            ghcr.io/dnoe/edifactlint:${{ steps.meta.outputs.version }}
-            ghcr.io/dnoe/edifactlint:latest
+          build-args: |
+            VERSION=${{ steps.meta.outputs.version }}
+            COMMIT=${{ github.sha }}
+          tags: ${{ github.event_name == 'push' && format('ghcr.io/dnoe/edifactlint:{0}\nghcr.io/dnoe/edifactlint:latest', steps.meta.outputs.version) || format('ghcr.io/dnoe/edifactlint:{0}', steps.meta.outputs.version) }}
           labels: |
             org.opencontainers.image.source=https://github.com/dnoe/edifactlint
             io.modelcontextprotocol.server.name=io.github.dnoe/edifactlint
 
       - name: Verify anonymous GHCR pull access
+        env:
+          VER: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
           TOKEN="$(curl -fsSL "https://ghcr.io/token?scope=repository:dnoe/edifactlint:pull" | jq -r .token)"
           if ! curl -fsSL \
             -H "Authorization: Bearer ${TOKEN}" \
             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
-            "https://ghcr.io/v2/dnoe/edifactlint/manifests/${{ steps.meta.outputs.version }}" >/dev/null; then
-            echo "ERROR: Anonymous pull failed for ghcr.io/dnoe/edifactlint:${{ steps.meta.outputs.version }}. Ensure package visibility is set to Public in GitHub Package settings."
+            "https://ghcr.io/v2/dnoe/edifactlint/manifests/${VER}" >/dev/null; then
+            echo "ERROR: Anonymous pull failed for ghcr.io/dnoe/edifactlint:${VER}. Ensure package visibility is set to Public in GitHub Package settings."
             exit 1
           fi
 
       - name: Install mcp-publisher
+        env:
+          MCP_PUBLISHER_VERSION: "v1.4.0"
         run: |
           set -euo pipefail
-          curl -fsSL -o mcp-publisher.tar.gz "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_linux_amd64.tar.gz"
+          BASE="https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}"
+          curl -fsSL -o mcp-publisher.tar.gz "${BASE}/mcp-publisher_linux_amd64.tar.gz"
+          curl -fsSL -o checksums.txt "${BASE}/checksums.txt"
+          grep " mcp-publisher_linux_amd64.tar.gz$" checksums.txt | sed 's/mcp-publisher_linux_amd64.tar.gz$/mcp-publisher.tar.gz/' | sha256sum -c -
           tar -xzf mcp-publisher.tar.gz mcp-publisher
           chmod +x mcp-publisher
 
       - name: Prepare and validate server.json
+        env:
+          VER: ${{ steps.meta.outputs.version }}
         run: |
           set -euo pipefail
-          VER="${{ steps.meta.outputs.version }}"
           jq --arg v "$VER" '.version = $v | .packages |= map(if .registryType == "oci" then .identifier = (.identifier | sub(":[^:]+$"; ":" + $v)) else . end)' server.json > server.json.tmp
           mv server.json.tmp server.json
           ./mcp-publisher validate server.json

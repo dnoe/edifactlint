@@ -54,8 +54,11 @@ runs:
         fi
 
         OS="$(uname -s | tr '[:upper:]' '[:lower:]')"
+        EXT="tar.gz"
+        BIN_FILE="$BIN_NAME"
         case "$OS" in
           linux|darwin) ;;
+          mingw*|msys*|cygwin*) OS="windows"; EXT="zip"; BIN_FILE="${BIN_NAME}.exe" ;;
           *) echo "::error::Unsupported OS: $OS"; exit 1 ;;
         esac
 
@@ -74,11 +77,15 @@ runs:
             exit 1
           fi
         else
+          if ! printf '%s' "$INPUT_VERSION" | grep -Eq '^v?[0-9]+\.[0-9]+\.[0-9]+([+-][0-9A-Za-z.-]+)?$'; then
+            echo "::error::Invalid version input: ${INPUT_VERSION}"
+            exit 1
+          fi
           TAG="v${INPUT_VERSION#v}"
         fi
 
         VER="${TAG#v}"
-        ASSET="${BIN_NAME}_${VER}_${OS}_${ARCH}.tar.gz"
+        ASSET="${BIN_NAME}_${VER}_${OS}_${ARCH}.${EXT}"
         BASE_URL="https://github.com/${REPO}/releases/download/${TAG}"
 
         echo "Downloading ${ASSET} (${TAG})..."
@@ -109,18 +116,22 @@ runs:
           exit 1
         fi
 
-        tar -xzf "${TMP_DIR}/${ASSET}" -C "$BIN_DIR"
-        if [ ! -f "${BIN_DIR}/${BIN_NAME}" ]; then
-          FOUND_BIN="$(find "$BIN_DIR" -type f -name "$BIN_NAME" | head -n 1)"
+        if [ "$EXT" = "zip" ]; then
+          unzip -q -o "${TMP_DIR}/${ASSET}" -d "$BIN_DIR"
+        else
+          tar -xzf "${TMP_DIR}/${ASSET}" -C "$BIN_DIR"
+        fi
+        if [ ! -f "${BIN_DIR}/${BIN_FILE}" ]; then
+          FOUND_BIN="$(find "$BIN_DIR" -type f -name "$BIN_FILE" | head -n 1)"
           if [ -z "$FOUND_BIN" ]; then
-            echo "::error::Binary ${BIN_NAME} not found after extracting ${ASSET}"
+            echo "::error::Binary ${BIN_FILE} not found after extracting ${ASSET}"
             exit 1
           fi
-          mv "$FOUND_BIN" "${BIN_DIR}/${BIN_NAME}"
+          mv "$FOUND_BIN" "${BIN_DIR}/${BIN_FILE}"
         fi
-        chmod +x "${BIN_DIR}/${BIN_NAME}"
+        chmod +x "${BIN_DIR}/${BIN_FILE}"
 
-        echo "bin=${BIN_DIR}/${BIN_NAME}" >> "$GITHUB_OUTPUT"
+        echo "bin=${BIN_DIR}/${BIN_FILE}" >> "$GITHUB_OUTPUT"
         echo "version=${TAG}" >> "$GITHUB_OUTPUT"
 
     - name: Run edifactlint check (offline)
@@ -182,6 +193,8 @@ runs:
                             for fn in sorted(files):
                                 if fn.startswith("."):
                                     continue
+                                if not fn.lower().endswith((".edi", ".edifact", ".txt")):
+                                    continue
                                 p = os.path.join(root, fn)
                                 if p not in seen:
                                     seen.add(p)
@@ -209,7 +222,7 @@ runs:
 
         for path in targets:
             checked += 1
-            cmd = [bin_path, "check", "--json", *extra_args, path]
+            cmd = [bin_path, "check", "--json", *extra_args, "--", path]
             proc = subprocess.run(cmd, capture_output=True, text=True)
 
             data = None

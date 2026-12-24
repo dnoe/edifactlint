@@ -15,14 +15,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Run edifactlint action (latest release)
+      - name: Run edifactlint action (source build)
         id: lint
         uses: ./
         with:
           files: |
             conformance/testdata/parse/01_orders.edi
             conformance/testdata/parse/03_desadv.edi
-          version: latest
+          version: source
 
       - name: Verify action outputs
         shell: bash

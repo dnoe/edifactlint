@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -60,6 +61,9 @@ func run(args []string, stdout, stderr io.Writer) int {
 	showVer := fs.Bool("version", false, "print version")
 
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
 		return 2
 	}
 	if *showVer {
@@ -71,7 +75,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(*profile) != "" {
 		profiles = []string{*profile}
 	}
-	if strings.TrimSpace(*apiKey) != "" && strings.TrimSpace(*profile) == "" {
+	strictSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "strict-billing" {
+			strictSet = true
+		}
+	})
+	if !strictSet && strings.TrimSpace(*apiKey) != "" && strings.TrimSpace(*profile) == "" {
 		*strictBilling = true
 	}
 

@@ -149,12 +149,191 @@ func Validate(ic *Interchange) []Issue {
 		})
 	}
 
-	// 2. Charset validation on raw segment tags and leaf component values
-	if synID == "UNOA" || synID == "UNOB" || synID == "UNOW" || synID == "UNOY" {
+	// Mandatory UNB S002.0004 (Sender), S003.0010 (Recipient), S004.0017/0019 (Date/Time).
+	if strings.TrimSpace(ic.SenderID) == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_UNB_SENDER",
+			Message:      "UNB S002.0004 sender identification is missing",
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   2,
+			ComponentPos: 1,
+			CONTRLCode:   "13",
+		})
+	}
+	if strings.TrimSpace(ic.ReceiverID) == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_UNB_RECEIVER",
+			Message:      "UNB S003.0010 recipient identification is missing",
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   3,
+			ComponentPos: 1,
+			CONTRLCode:   "13",
+		})
+	}
+	unbDate := strings.TrimSpace(ic.UNB.CompVal(4, 0))
+	unbTime := strings.TrimSpace(ic.UNB.CompVal(4, 1))
+	if unbDate == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_UNB_DATE",
+			Message:      "UNB S004.0017 date of preparation is missing",
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   4,
+			ComponentPos: 1,
+			CONTRLCode:   "13",
+		})
+	} else if !isValidUNBDate(unbDate, synVer) {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_INVALID_UNB_DATE",
+			Message:      fmt.Sprintf("invalid UNB S004.0017 date %q for syntax version %q", unbDate, synVer),
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   4,
+			ComponentPos: 1,
+			CONTRLCode:   "12",
+			BadValue:     unbDate,
+		})
+	}
+	if unbTime == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_UNB_TIME",
+			Message:      "UNB S004.0019 time of preparation is missing",
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   4,
+			ComponentPos: 2,
+			CONTRLCode:   "13",
+		})
+	} else if !isValidHHMM(unbTime) {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_INVALID_UNB_TIME",
+			Message:      fmt.Sprintf("invalid UNB S004.0019 time %q (expected HHMM 0000-2359)", unbTime),
+			SegmentTag:   "UNB",
+			SegmentPos:   ic.UNB.Index,
+			ElementPos:   4,
+			ComponentPos: 2,
+			CONTRLCode:   "12",
+			BadValue:     unbTime,
+		})
+	}
+
+	// 2. Charset, release-char, uppercase tag, and orphan/outside-envelope checks.
+	d := ic.Delimiters
+	if d.HasRelChar() {
+		curMsgRef := ""
+		for _, seg := range ic.Segments {
+			if seg.Tag == "UNH" {
+				curMsgRef = seg.ElemVal(1)
+			}
+			pos := seg.MsgPos
+			mRef := curMsgRef
+			if pos == 0 {
+				pos = seg.Index
+				mRef = ""
+			}
+			for i := 0; i < len(seg.Raw); i++ {
+				if seg.Raw[i] != d.RelChar {
+					continue
+				}
+				if i+1 >= len(seg.Raw) {
+					break
+				}
+				next := seg.Raw[i+1]
+				if next == d.RelChar || next == d.SegTerm || next == d.ElemSep || next == d.CompSep || (d.HasRepSep() && next == d.RepSep) {
+					i++
+					continue
+				}
+				issues = append(issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_INVALID_RELEASE_SEQ",
+					Message:    fmt.Sprintf("invalid release character sequence %q in %s", string([]byte{d.RelChar, next}), seg.Tag),
+					SegmentTag: seg.Tag,
+					SegmentPos: pos,
+					CONTRLCode: "22",
+					MessageRef: mRef,
+					BadValue:   string([]byte{d.RelChar, next}),
+				})
+				i++
+			}
+			if seg.Tag == "UNT" || seg.Tag == "UNE" || seg.Tag == "UNZ" {
+				curMsgRef = ""
+			}
+		}
+	}
+
+	{
+		var inMsg, inGrp bool
+		for _, seg := range ic.Segments {
+			switch seg.Tag {
+			case "UNB", "UNZ":
+				inMsg = false
+				inGrp = false
+			case "UNG":
+				inGrp = true
+			case "UNE":
+				if !inGrp {
+					issues = append(issues, Issue{
+						Severity:   "error",
+						Code:       "ERR_ORPHAN_UNE",
+						Message:    "orphan UNE trailer without matching UNG header",
+						SegmentTag: "UNE",
+						SegmentPos: seg.Index,
+						CONTRLCode: "33",
+					})
+				}
+				inGrp = false
+			case "UNH":
+				inMsg = true
+			case "UNT":
+				if !inMsg {
+					issues = append(issues, Issue{
+						Severity:   "error",
+						Code:       "ERR_ORPHAN_UNT",
+						Message:    "orphan UNT trailer without matching UNH header",
+						SegmentTag: "UNT",
+						SegmentPos: seg.Index,
+						CONTRLCode: "33",
+					})
+				}
+				inMsg = false
+			default:
+				if !inMsg {
+					issues = append(issues, Issue{
+						Severity:   "error",
+						Code:       "ERR_OUTSIDE_ENVELOPE",
+						Message:    fmt.Sprintf("segment %s appears outside any UNH..UNT message", seg.Tag),
+						SegmentTag: seg.Tag,
+						SegmentPos: seg.Index,
+						CONTRLCode: "33",
+					})
+				}
+			}
+		}
+	}
+
+	isUNOCFamily := synID == "UNOC" || synID == "UNOD" || synID == "UNOE" || synID == "UNOF" ||
+		synID == "UNOG" || synID == "UNOH" || synID == "UNOI" || synID == "UNOJ" || synID == "UNOK"
+	if synID == "UNOA" || synID == "UNOB" || isUNOCFamily || synID == "UNOW" || synID == "UNOY" {
 		checkStrFn := func(val string) bool { return !strings.ContainsRune(val, '\x00') }
+		checkTagFn := func(tag string) bool {
+			for bi := 0; bi < len(tag); bi++ {
+				if tag[bi] < 'A' || tag[bi] > 'Z' {
+					return false
+				}
+			}
+			return true
+		}
 		lvlName := synID
-		switch synID {
-		case "UNOA":
+		switch {
+		case synID == "UNOA":
 			lvlName = "UNOA level-A"
 			checkStrFn = func(val string) bool {
 				for bi := 0; bi < len(val); bi++ {
@@ -164,7 +343,7 @@ func Validate(ic *Interchange) []Issue {
 				}
 				return true
 			}
-		case "UNOB":
+		case synID == "UNOB":
 			lvlName = "UNOB level-B"
 			checkStrFn = func(val string) bool {
 				for bi := 0; bi < len(val); bi++ {
@@ -174,7 +353,18 @@ func Validate(ic *Interchange) []Issue {
 				}
 				return true
 			}
-		case "UNOW", "UNOY":
+		case isUNOCFamily:
+			lvlName = synID + " ISO-8859"
+			checkStrFn = func(val string) bool {
+				for bi := 0; bi < len(val); bi++ {
+					b := val[bi]
+					if b < 0x20 || (b >= 0x7F && b <= 0x9F) {
+						return false
+					}
+				}
+				return true
+			}
+		case synID == "UNOW" || synID == "UNOY":
 			lvlName = synID + " UTF-8"
 			checkStrFn = func(val string) bool {
 				return !strings.ContainsRune(val, '\x00') && utf8.ValidString(val)
@@ -191,7 +381,7 @@ func Validate(ic *Interchange) []Issue {
 				pos = seg.Index
 				mRef = ""
 			}
-			if seg.RawTag != "" && !checkStrFn(seg.RawTag) {
+			if seg.RawTag != "" && (!checkStrFn(seg.RawTag) || !checkTagFn(seg.RawTag)) {
 				issues = append(issues, Issue{
 					Severity:   "error",
 					Code:       "ERR_CHARSET_VIOLATION",
@@ -268,7 +458,7 @@ func Validate(ic *Interchange) []Issue {
 			})
 		} else {
 			uneRef := grp.UNE.ElemVal(2)
-			if grp.GroupRef != "" && uneRef != grp.GroupRef {
+			if uneRef != grp.GroupRef {
 				issues = append(issues, Issue{
 					Severity:   "error",
 					Code:       "ERR_UNE_REF_MISMATCH",
@@ -294,7 +484,31 @@ func Validate(ic *Interchange) []Issue {
 				})
 			}
 		}
+		if len(grp.Messages) == 0 {
+			issues = append(issues, Issue{
+				Severity:   "error",
+				Code:       "ERR_EMPTY_GROUP",
+				Message:    fmt.Sprintf("functional group %q contains 0 messages", grp.GroupRef),
+				SegmentTag: "UNG",
+				SegmentPos: grp.UNG.Index,
+				CONTRLCode: "32",
+			})
+		}
+		grpType := strings.ToUpper(strings.TrimSpace(grp.MsgType))
 		for i := range grp.Messages {
+			if grpType != "" && grp.Messages[i].MsgType != "" && grp.Messages[i].MsgType != grpType {
+				issues = append(issues, Issue{
+					Severity:   "error",
+					Code:       "ERR_GROUP_MSG_TYPE_MISMATCH",
+					Message:    fmt.Sprintf("message type %q does not match functional group UNG01 %q", grp.Messages[i].MsgType, grpType),
+					SegmentTag: "UNH",
+					SegmentPos: 1,
+					ElementPos: 2,
+					CONTRLCode: "31",
+					MessageRef: grp.Messages[i].MsgRef,
+					BadValue:   grp.Messages[i].MsgType,
+				})
+			}
 			issues = append(issues, validateMessage(ic, &grp.Messages[i])...)
 		}
 	}
@@ -302,6 +516,32 @@ func Validate(ic *Interchange) []Issue {
 	// 4. Top-level messages (without UNG)
 	for i := range ic.Messages {
 		issues = append(issues, validateMessage(ic, &ic.Messages[i])...)
+	}
+
+	if len(ic.Groups) > 0 && len(ic.Messages) > 0 {
+		pos := ic.UNB.Index
+		if ic.UNZ != nil {
+			pos = ic.UNZ.Index
+		}
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_MIXED_GROUPS_AND_MESSAGES",
+			Message:    fmt.Sprintf("interchange mixes %d functional group(s) and %d ungrouped message(s) (prohibited by ISO 9735)", len(ic.Groups), len(ic.Messages)),
+			SegmentTag: "UNZ",
+			SegmentPos: pos,
+			ElementPos: 1,
+			CONTRLCode: "30",
+		})
+	}
+	if len(ic.Groups) == 0 && len(ic.Messages) == 0 {
+		issues = append(issues, Issue{
+			Severity:   "error",
+			Code:       "ERR_NO_MESSAGES",
+			Message:    "interchange contains 0 messages and 0 functional groups",
+			SegmentTag: "UNB",
+			SegmentPos: ic.UNB.Index,
+			CONTRLCode: "32",
+		})
 	}
 
 	// 5. UNZ trailer validation
@@ -326,17 +566,6 @@ func Validate(ic *Interchange) []Issue {
 				ElementPos: 2,
 				CONTRLCode: "28",
 				BadValue:   unzRef,
-			})
-		}
-		if len(ic.Groups) > 0 && len(ic.Messages) > 0 {
-			issues = append(issues, Issue{
-				Severity:   "error",
-				Code:       "ERR_MIXED_GROUPS_AND_MESSAGES",
-				Message:    fmt.Sprintf("interchange mixes %d functional group(s) and %d ungrouped message(s) (prohibited by ISO 9735)", len(ic.Groups), len(ic.Messages)),
-				SegmentTag: "UNZ",
-				SegmentPos: ic.UNZ.Index,
-				ElementPos: 1,
-				CONTRLCode: "15",
 			})
 		}
 		expectedUNZ := len(ic.Messages)
@@ -384,6 +613,45 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 			ElementPos: 2,
 			CONTRLCode: "13",
 			MessageRef: msg.MsgRef,
+		})
+	}
+	if strings.TrimSpace(msg.Version) == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_MSG_VERSION",
+			Message:      "UNH S009.0052 message version number is missing",
+			SegmentTag:   "UNH",
+			SegmentPos:   1,
+			ElementPos:   2,
+			ComponentPos: 2,
+			CONTRLCode:   "13",
+			MessageRef:   msg.MsgRef,
+		})
+	}
+	if strings.TrimSpace(msg.Release) == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_MSG_RELEASE",
+			Message:      "UNH S009.0054 message release number is missing",
+			SegmentTag:   "UNH",
+			SegmentPos:   1,
+			ElementPos:   2,
+			ComponentPos: 3,
+			CONTRLCode:   "13",
+			MessageRef:   msg.MsgRef,
+		})
+	}
+	if strings.TrimSpace(msg.Agency) == "" {
+		issues = append(issues, Issue{
+			Severity:     "error",
+			Code:         "ERR_MISSING_MSG_AGENCY",
+			Message:      "UNH S009.0051 controlling agency is missing",
+			SegmentTag:   "UNH",
+			SegmentPos:   1,
+			ElementPos:   2,
+			ComponentPos: 4,
+			CONTRLCode:   "13",
+			MessageRef:   msg.MsgRef,
 		})
 	}
 
@@ -451,6 +719,7 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 	var hasMoa79, hasMoa125, hasMoa176, hasMoa77 bool
 	var seenLIN bool
 	var inSummary bool
+	var inSummaryTax bool
 	var curALCType string
 
 	decMark := ic.EffectiveDecMark()
@@ -460,63 +729,122 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 		switch seg.Tag {
 		case "NAD":
 			// NAD+BY+5412345000013::9
-			id := seg.CompVal(2, 0)
-			agency := seg.CompVal(2, 2)
-			if agency == "9" && id != "" && !ValidateGLN(id) {
-				issues = append(issues, Issue{
-					Severity:     "error",
-					Code:         "ERR_INVALID_GLN",
-					Message:      fmt.Sprintf("invalid GS1 GLN-13 Modulo-10 check digit %q in NAD", id),
-					SegmentTag:   "NAD",
-					SegmentPos:   seg.MsgPos,
-					ElementPos:   2,
-					ComponentPos: 1,
-					CONTRLCode:   "12",
-					MessageRef:   msg.MsgRef,
-					BadValue:     id,
-				})
+			if 2 <= len(seg.Elements) {
+				el := seg.Elements[1]
+				checkNAD := func(comps []string) {
+					if len(comps) < 3 {
+						return
+					}
+					id := comps[0]
+					agency := comps[2]
+					if agency == "9" && id != "" && (strings.TrimSpace(id) != id || !ValidateGLN(id)) {
+						issues = append(issues, Issue{
+							Severity:     "error",
+							Code:         "ERR_INVALID_GLN",
+							Message:      fmt.Sprintf("invalid GS1 GLN-13 Modulo-10 check digit %q in NAD", id),
+							SegmentTag:   "NAD",
+							SegmentPos:   seg.MsgPos,
+							ElementPos:   2,
+							ComponentPos: 1,
+							CONTRLCode:   "12",
+							MessageRef:   msg.MsgRef,
+							BadValue:     id,
+						})
+					}
+				}
+				if len(el.Repetitions) > 0 {
+					for _, rep := range el.Repetitions {
+						checkNAD(rep)
+					}
+				} else {
+					checkNAD(el.Components)
+				}
 			}
 		case "LIN":
 			seenLIN = true
 			curALCType = ""
 			linCount++
-			gtin := seg.CompVal(3, 0)
-			gtinQual := strings.ToUpper(seg.CompVal(3, 1))
-			if (gtinQual == "EN" || gtinQual == "SRV" || gtinQual == "UP") && gtin != "" {
-				if !ValidateGTIN(gtin) {
-					issues = append(issues, Issue{
-						Severity:     "error",
-						Code:         "ERR_INVALID_GTIN",
-						Message:      fmt.Sprintf("invalid GS1 GTIN Modulo-10 check digit %q in LIN", gtin),
-						SegmentTag:   "LIN",
-						SegmentPos:   seg.MsgPos,
-						ElementPos:   3,
-						ComponentPos: 1,
-						CONTRLCode:   "12",
-						MessageRef:   msg.MsgRef,
-						BadValue:     gtin,
-					})
+			if 3 <= len(seg.Elements) {
+				el := seg.Elements[2]
+				checkLIN := func(comps []string) {
+					if len(comps) < 2 {
+						return
+					}
+					gtin := comps[0]
+					gtinQual := strings.ToUpper(comps[1])
+					if (gtinQual == "EN" || gtinQual == "SRV" || gtinQual == "UP") && gtin != "" {
+						if strings.TrimSpace(gtin) != gtin || !ValidateGTIN(gtin) {
+							issues = append(issues, Issue{
+								Severity:     "error",
+								Code:         "ERR_INVALID_GTIN",
+								Message:      fmt.Sprintf("invalid GS1 GTIN Modulo-10 check digit %q in LIN", gtin),
+								SegmentTag:   "LIN",
+								SegmentPos:   seg.MsgPos,
+								ElementPos:   3,
+								ComponentPos: 1,
+								CONTRLCode:   "12",
+								MessageRef:   msg.MsgRef,
+								BadValue:     gtin,
+							})
+						}
+					}
+				}
+				if len(el.Repetitions) > 0 {
+					for _, rep := range el.Repetitions {
+						checkLIN(rep)
+					}
+				} else {
+					checkLIN(el.Components)
 				}
 			}
 		case "GIN":
 			if strings.ToUpper(seg.ElemVal(1)) == "BJ" {
 				for ei := 2; ei <= len(seg.Elements); ei++ {
-					rawSSCC := seg.CompVal(ei, 0)
-					if rawSSCC == "" {
-						continue
+					el := seg.Elements[ei-1]
+					checkSSCC := func(rawSSCC string) {
+						if rawSSCC == "" {
+							return
+						}
+						if strings.TrimSpace(rawSSCC) != rawSSCC {
+							issues = append(issues, Issue{
+								Severity:   "error",
+								Code:       "ERR_INVALID_SSCC18",
+								Message:    fmt.Sprintf("invalid GS1 SSCC-18 Modulo-10 check digit %q in GIN+BJ", rawSSCC),
+								SegmentTag: "GIN",
+								SegmentPos: seg.MsgPos,
+								ElementPos: ei,
+								CONTRLCode: "12",
+								MessageRef: msg.MsgRef,
+								BadValue:   rawSSCC,
+							})
+							return
+						}
+						if _, ok := ValidateSSCC18(rawSSCC); !ok {
+							issues = append(issues, Issue{
+								Severity:   "error",
+								Code:       "ERR_INVALID_SSCC18",
+								Message:    fmt.Sprintf("invalid GS1 SSCC-18 Modulo-10 check digit %q in GIN+BJ", rawSSCC),
+								SegmentTag: "GIN",
+								SegmentPos: seg.MsgPos,
+								ElementPos: ei,
+								CONTRLCode: "12",
+								MessageRef: msg.MsgRef,
+								BadValue:   rawSSCC,
+							})
+						}
 					}
-					if _, ok := ValidateSSCC18(rawSSCC); !ok {
-						issues = append(issues, Issue{
-							Severity:   "error",
-							Code:       "ERR_INVALID_SSCC18",
-							Message:    fmt.Sprintf("invalid GS1 SSCC-18 Modulo-10 check digit %q in GIN+BJ", rawSSCC),
-							SegmentTag: "GIN",
-							SegmentPos: seg.MsgPos,
-							ElementPos: ei,
-							CONTRLCode: "12",
-							MessageRef: msg.MsgRef,
-							BadValue:   rawSSCC,
-						})
+					if len(el.Repetitions) > 0 {
+						for _, rep := range el.Repetitions {
+							for _, comp := range rep {
+								checkSSCC(comp)
+							}
+						}
+					} else if len(el.Components) > 0 {
+						for _, comp := range el.Components {
+							checkSSCC(comp)
+						}
+					} else {
+						checkSSCC(el.Unescaped)
 					}
 				}
 			}
@@ -540,26 +868,41 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 					curEqdID = seg.CompVal(2, 0)
 					curEqdVGM = false
 				}
-				cid := seg.CompVal(2, 0)
-				if cid != "" {
-					info, err := ValidateISO6346(cid)
-					if err != nil || !info.Valid {
-						msgText := fmt.Sprintf("invalid ISO 6346 container number %q in EQD+CN", cid)
-						if err == nil {
-							msgText = fmt.Sprintf("ISO 6346 container %q check digit %c != expected %c", cid, info.CheckDigit, info.ExpectedCheckDigit)
+				if 2 <= len(seg.Elements) {
+					checkCID := func(cid string) {
+						if cid == "" {
+							return
 						}
-						issues = append(issues, Issue{
-							Severity:     "error",
-							Code:         "ERR_INVALID_ISO6346",
-							Message:      msgText,
-							SegmentTag:   "EQD",
-							SegmentPos:   seg.MsgPos,
-							ElementPos:   2,
-							ComponentPos: 1,
-							CONTRLCode:   "12",
-							MessageRef:   msg.MsgRef,
-							BadValue:     cid,
-						})
+						strictFail := strings.TrimSpace(cid) != cid || strings.ToUpper(cid) != cid
+						info, err := ValidateISO6346(cid)
+						if strictFail || err != nil || !info.Valid {
+							msgText := fmt.Sprintf("invalid ISO 6346 container number %q in EQD+CN", cid)
+							if !strictFail && err == nil {
+								msgText = fmt.Sprintf("ISO 6346 container %q check digit %c != expected %c", cid, info.CheckDigit, info.ExpectedCheckDigit)
+							}
+							issues = append(issues, Issue{
+								Severity:     "error",
+								Code:         "ERR_INVALID_ISO6346",
+								Message:      msgText,
+								SegmentTag:   "EQD",
+								SegmentPos:   seg.MsgPos,
+								ElementPos:   2,
+								ComponentPos: 1,
+								CONTRLCode:   "12",
+								MessageRef:   msg.MsgRef,
+								BadValue:     cid,
+							})
+						}
+					}
+					el := seg.Elements[1]
+					if len(el.Repetitions) > 0 {
+						for _, rep := range el.Repetitions {
+							if len(rep) > 0 {
+								checkCID(rep[0])
+							}
+						}
+					} else {
+						checkCID(seg.CompVal(2, 0))
 					}
 				}
 			}
@@ -659,15 +1002,38 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 		case "UNS":
 			if strings.ToUpper(seg.ElemVal(1)) == "S" {
 				inSummary = true
+				inSummaryTax = false
 				curALCType = ""
 			}
 		case "ALC":
 			curALCType = strings.ToUpper(seg.ElemVal(1))
+			if inSummary {
+				inSummaryTax = false
+			}
+		case "TAX":
+			if inSummary {
+				inSummaryTax = true
+			}
 		case "MOA":
 			if msg.MsgType == "INVOIC" {
 				qual := seg.CompVal(1, 0)
 				valRaw := seg.CompVal(1, 1)
-				if amt, err := ParseDecimalInt64(valRaw, decMark, 2); err == nil {
+				if amt, err := ParseDecimalInt64(valRaw, decMark, 2); err != nil {
+					if strings.TrimSpace(valRaw) != "" {
+						issues = append(issues, Issue{
+							Severity:     "error",
+							Code:         "ERR_INVALID_NUMERIC",
+							Message:      fmt.Sprintf("invalid numeric amount %q in MOA+%s: %v", valRaw, qual, err),
+							SegmentTag:   "MOA",
+							SegmentPos:   seg.MsgPos,
+							ElementPos:   1,
+							ComponentPos: 2,
+							CONTRLCode:   "12",
+							MessageRef:   msg.MsgRef,
+							BadValue:     valRaw,
+						})
+					}
+				} else {
 					if !inSummary {
 						if qual == "203" {
 							lineNetSum += amt
@@ -691,8 +1057,10 @@ func validateMessage(ic *Interchange, msg *Message) []Issue {
 							moa79 = amt
 							hasMoa79 = true
 						case "125":
-							moa125 = amt
-							hasMoa125 = true
+							if !inSummaryTax {
+								moa125 = amt
+								hasMoa125 = true
+							}
 						case "176":
 							moa176 = amt
 							hasMoa176 = true
@@ -1090,18 +1458,88 @@ type baplieKey struct {
 	bay, row, tier int
 }
 
+func isValidUNBDate(raw, synVer string) bool {
+	var year, month, day int
+	switch {
+	case synVer == "4":
+		if len(raw) != 8 {
+			return false
+		}
+		for i := 0; i < 8; i++ {
+			if raw[i] < '0' || raw[i] > '9' {
+				return false
+			}
+		}
+		year, _ = strconv.Atoi(raw[0:4])
+		month, _ = strconv.Atoi(raw[4:6])
+		day, _ = strconv.Atoi(raw[6:8])
+	default:
+		if len(raw) != 6 {
+			return false
+		}
+		for i := 0; i < 6; i++ {
+			if raw[i] < '0' || raw[i] > '9' {
+				return false
+			}
+		}
+		yy, _ := strconv.Atoi(raw[0:2])
+		if yy >= 70 {
+			year = 1900 + yy
+		} else {
+			year = 2000 + yy
+		}
+		month, _ = strconv.Atoi(raw[2:4])
+		day, _ = strconv.Atoi(raw[4:6])
+	}
+	if month < 1 || month > 12 || day < 1 {
+		return false
+	}
+	maxDay := 31
+	switch month {
+	case 4, 6, 9, 11:
+		maxDay = 30
+	case 2:
+		if (year%4 == 0 && year%100 != 0) || year%400 == 0 {
+			maxDay = 29
+		} else {
+			maxDay = 28
+		}
+	}
+	return day <= maxDay
+}
+
+func isValidHHMM(raw string) bool {
+	if len(raw) != 4 {
+		return false
+	}
+	for i := 0; i < 4; i++ {
+		if raw[i] < '0' || raw[i] > '9' {
+			return false
+		}
+	}
+	hh, _ := strconv.Atoi(raw[0:2])
+	mm, _ := strconv.Atoi(raw[2:4])
+	return hh >= 0 && hh <= 23 && mm >= 0 && mm <= 59
+}
+
 func isPositiveVGMWeight(raw, uom string, decMark byte) bool {
-	scale := 2
+	var scale int
+	var minVal int64 = 1
 	switch strings.ToUpper(strings.TrimSpace(uom)) {
+	case "KGM", "KG":
+		scale = 2
 	case "TNE", "TON":
 		scale = 5
 	case "LBR", "LBS":
 		scale = 4
-	case "GRM":
+	case "GRM", "G":
 		scale = 0
+		minVal = 10
+	default:
+		return false
 	}
 	v, err := ParseDecimalInt64(raw, decMark, scale)
-	return err == nil && v > 0
+	return err == nil && v >= minVal
 }
 
 // RenderBAPLIEASCII renders a stowage cell summary table for a BAPLIE message.

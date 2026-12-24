@@ -51,7 +51,7 @@ func ExtractDelimiters(raw []byte) (Delimiters, int, error) {
 		for unbPos < len(raw) && (raw[unbPos] == ' ' || raw[unbPos] == '\t' || raw[unbPos] == '\r' || raw[unbPos] == '\n') {
 			unbPos++
 		}
-		if len(raw)-unbPos >= 4 && bytes.Equal(raw[unbPos:unbPos+3], []byte("UNB")) && raw[unbPos+3] == d.ElemSep {
+		if len(raw)-unbPos >= 4 && isTagCI(raw[unbPos:unbPos+3], "UNB") && raw[unbPos+3] == d.ElemSep {
 			d.SyntaxID, d.SyntaxVer = peekUNBSyntax(raw[unbPos+4:], d.CompSep, d.ElemSep, d.SegTerm)
 			if (d.SyntaxVer == "1" || d.SyntaxVer == "2" || d.SyntaxVer == "3") && d.RepSep != ' ' {
 				// ISO 9735 Syntax v1-v3 reserve UNA5 as a space; do not split data on UNA5.
@@ -61,7 +61,7 @@ func ExtractDelimiters(raw []byte) (Delimiters, int, error) {
 		return d, next, nil
 	}
 
-	if bytes.Equal(raw[pos:pos+3], []byte("UNB")) {
+	if isTagCI(raw[pos:pos+3], "UNB") {
 		d := DefaultDelimiters()
 		// Peek S001 syntax version if available (e.g. UNB+UNOC:4+...) to set v4 repSep='*'.
 		if len(raw)-pos >= 4 && raw[pos+3] == d.ElemSep {
@@ -94,16 +94,40 @@ func peekUNBSyntax(afterFirstElem []byte, compSep, elemSep, segTerm byte) (strin
 	return syntaxID, string(verPart)
 }
 
+func isTagCI(b []byte, tag string) bool {
+	if len(b) < 3 || len(tag) != 3 {
+		return false
+	}
+	for i := 0; i < 3; i++ {
+		c := b[i]
+		if c >= 'a' && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		if c != tag[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIIAlnum(b byte) bool {
+	return (b >= '0' && b <= '9') || (b >= 'A' && b <= 'Z') || (b >= 'a' && b <= 'z')
+}
+
+func isInvalidServiceDelimiter(b byte) bool {
+	return b < 0x20 || b == 0x7F || b == ' ' || isASCIIAlnum(b)
+}
+
 func validateDelimiterSet(d Delimiters) error {
-	if d.CompSep == '\r' || d.CompSep == '\n' || d.ElemSep == '\r' || d.ElemSep == '\n' || d.SegTerm == '\r' || d.SegTerm == '\n' {
-		return fmt.Errorf("%w: UNA delimiter cannot be CR or LF", ErrInvalidInterchange)
+	if isInvalidServiceDelimiter(d.CompSep) || isInvalidServiceDelimiter(d.ElemSep) || isInvalidServiceDelimiter(d.SegTerm) {
+		return fmt.Errorf("%w: UNA delimiter cannot be control, whitespace, or alphanumeric", ErrInvalidInterchange)
 	}
 	if d.CompSep == d.ElemSep || d.ElemSep == d.SegTerm || d.CompSep == d.SegTerm {
 		return fmt.Errorf("%w: UNA delimiter collision", ErrInvalidInterchange)
 	}
 	if d.HasRelChar() {
-		if d.RelChar == '\r' || d.RelChar == '\n' {
-			return fmt.Errorf("%w: UNA release char cannot be CR or LF", ErrInvalidInterchange)
+		if isInvalidServiceDelimiter(d.RelChar) {
+			return fmt.Errorf("%w: UNA release char cannot be control, whitespace, or alphanumeric", ErrInvalidInterchange)
 		}
 		if d.RelChar == d.SegTerm || d.RelChar == d.ElemSep || d.RelChar == d.CompSep {
 			return fmt.Errorf("%w: UNA release char collides with delimiter", ErrInvalidInterchange)
@@ -113,8 +137,8 @@ func validateDelimiterSet(d Delimiters) error {
 		}
 	}
 	if d.HasRepSep() {
-		if d.RepSep == '\r' || d.RepSep == '\n' {
-			return fmt.Errorf("%w: UNA repetition separator cannot be CR or LF", ErrInvalidInterchange)
+		if isInvalidServiceDelimiter(d.RepSep) {
+			return fmt.Errorf("%w: UNA repetition separator cannot be control, whitespace, or alphanumeric", ErrInvalidInterchange)
 		}
 		if d.RepSep == d.SegTerm || d.RepSep == d.ElemSep || d.RepSep == d.CompSep {
 			return fmt.Errorf("%w: UNA repetition separator collides with delimiter", ErrInvalidInterchange)
@@ -122,6 +146,11 @@ func validateDelimiterSet(d Delimiters) error {
 	}
 	if d.DecMark != '.' && d.DecMark != ',' {
 		return fmt.Errorf("%w: invalid UNA decimal mark %q", ErrInvalidInterchange, d.DecMark)
+	}
+	if d.DecMark == d.CompSep || d.DecMark == d.ElemSep || d.DecMark == d.SegTerm ||
+		(d.HasRelChar() && d.DecMark == d.RelChar) ||
+		(d.HasRepSep() && d.DecMark == d.RepSep) {
+		return fmt.Errorf("%w: UNA decimal mark %q collides with delimiter", ErrInvalidInterchange, d.DecMark)
 	}
 	return nil
 }
@@ -314,6 +343,9 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				return nil, fmt.Errorf("%w: total element count exceeds %d", ErrLimitsExceeded, lim.MaxTotalElems)
 			}
 
+			if ic.UNB.Tag == "" && seg.Tag != "UNB" {
+				return nil, fmt.Errorf("%w: first segment after UNA must be UNB, got %q", ErrInvalidInterchange, seg.Tag)
+			}
 			ic.Segments = append(ic.Segments, seg)
 
 			switch seg.Tag {
@@ -413,7 +445,11 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 		}
 
 		if activeMsg != nil {
-			flushActiveMsg(len(ic.Segments), cursor)
+			endOff := cursor
+			if len(ic.Segments) > 0 {
+				endOff = ic.Segments[len(ic.Segments)-1].EndOffset
+			}
+			flushActiveMsg(len(ic.Segments), endOff)
 		}
 		if activeGroup != nil {
 			ic.Groups = append(ic.Groups, *activeGroup)

@@ -273,8 +273,8 @@ func FuzzParseAndRedact(f *testing.F) {
 }
 
 func TestNITCWDRedactComprehensive(t *testing.T) {
-	// 1. Custom UNA with disabled release char and 'X' as SegTerm must re-parse cleanly.
-	customUNA := []byte("UNA:+.  XUNB+UNOC:3+S1234+R5678+261209:1200+1XUNH+1+ORDERS:D:96A:UNXBGM+220+PO999+9XNAD+BY+12345++山田太郎:François MüllerXFII+OR+DE89370400440532013000+COBADEFFYYYXCOM+a@b.de:EM+49123:TE+49456:FYXUNT+5+1XUNZ+1+1X")
+	// 1. Custom UNA with disabled release char and '~' as SegTerm must re-parse cleanly.
+	customUNA := []byte("UNA:+.  ~UNB+UNOC:3+S1234+R5678+261209:1200+1~UNH+1+ORDERS:D:96A:UN~BGM+220+PO999+9~NAD+BY+12345++山田太郎:François Müller~FII+OR+DE89370400440532013000+COBADEFFYYY~COM+a@b.de:EM+49123:TE+49456:FY~UNT+5+1~UNZ+1+1~")
 	red, err := Redact(customUNA)
 	if err != nil {
 		t.Fatalf("Redact customUNA failed: %v", err)
@@ -532,7 +532,7 @@ func TestNIT640RedactFramingRoutingSSCCAndISO6346R(t *testing.T) {
 	}
 	ssccEnd := "0031234567890123499" + string(cd2)
 
-	raw := []byte("UNA:+.? 'UNB+UNOC:3+SECRET_SND:14:ROUTEA1+SECRET_RCV:14:ROUTEB2:SUB99+261209:1200+1+PASS?'WORD:AA'UNG+ORDERS+GRP_SND:ZZ:GROUT1+GRP_RCV:ZZ:GROUT2+261209:1200+1+UN+D:96A'UNH+1+DESADV:D:96A:UN'BGM+351+ASN1+9'GIN+BJ+" + ssccStart + ":" + ssccEnd + "'EQD+CN+" + contR + "+22G1'UNT+5+1'UNE+1+1'UNZ+1+1'")
+	raw := []byte("UNA:+.? 'UNB+UNOC:3+SECRET_SND:14:ROUTEA1+SECRET_RCV:14:ROUTEB2:SUB99+261209:1200+1+PASS?'WORD:AA'UNG+DESADV+GRP_SND:ZZ:GROUT1+GRP_RCV:ZZ:GROUT2+261209:1200+1+UN+D:96A'UNH+1+DESADV:D:96A:UN'BGM+351+ASN1+9'GIN+BJ+" + ssccStart + ":" + ssccEnd + "'EQD+CN+" + contR + "+22G1'UNT+5+1'UNE+1+1'UNZ+1+1'")
 
 	redacted, err := Redact(raw)
 	if err != nil {
@@ -655,7 +655,7 @@ func TestISO9735ProtocolComplianceExtensions(t *testing.T) {
 		t.Fatalf("expected ERR_MISSING_SYNTAX_VER CONTRL 13")
 	}
 
-	// 3. Mixed UNG..UNE and ungrouped UNH..UNT emits ERR_MIXED_GROUPS_AND_MESSAGES (CONTRL 15).
+	// 3. Mixed UNG..UNE and ungrouped UNH..UNT emits ERR_MIXED_GROUPS_AND_MESSAGES (CONTRL 30).
 	rawMixed := []byte("UNB+UNOC:3+A+B+261209:1200+1'UNG+ORDERS+A+B+261209:1200+G1+UN+D:96A'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'UNE+1+G1'UNH+2+ORDERS:D:96A:UN'BGM+220+PO2+9'UNT+3+2'UNZ+2+1'")
 	icMixed, err := Parse(rawMixed)
 	if err != nil {
@@ -663,7 +663,7 @@ func TestISO9735ProtocolComplianceExtensions(t *testing.T) {
 	}
 	hasMixed, hasUNZCount := false, false
 	for _, iss := range Validate(icMixed) {
-		if iss.Code == "ERR_MIXED_GROUPS_AND_MESSAGES" && iss.CONTRLCode == "15" {
+		if iss.Code == "ERR_MIXED_GROUPS_AND_MESSAGES" && iss.CONTRLCode == "30" {
 			hasMixed = true
 		}
 		if iss.Code == "ERR_UNZ_COUNT_MISMATCH" {
@@ -934,5 +934,43 @@ func TestNIT842CommaDecimalV4UNALessAndSummaryALC(t *testing.T) {
 	}
 	if iss := Validate(icInv); len(iss) != 0 {
 		t.Fatalf("expected 0 issues for INVOIC summary ALC, got %+v", iss)
+	}
+}
+
+func TestNITCWKRegressions(t *testing.T) {
+	// 1. Segments before UNB after UNA must fail Parse.
+	if _, err := Parse([]byte("UNA:+.? 'UNH+1+ORDERS:D:96A:UN'BGM+220+1+9'UNT+3+1'UNB+UNOC:3+A+B+261209:1200+1'UNZ+1+1'")); err == nil {
+		t.Fatalf("expected error for UNH before UNB")
+	}
+
+	// 2. UNA DecMark collision must fail Parse.
+	if _, err := Parse([]byte("UNA:+.. 'UNB+UNOC:3+A+B+261209:1200+1'UNZ+0+1'")); err == nil {
+		t.Fatalf("expected error for UNA DecMark collision")
+	}
+
+	// 3. Invalid UNB date/time in v4 must fail Validate.
+	icBadDate, err := Parse([]byte("UNB+UNOC:4+S+R+20260229:2599+1'UNZ+0+1'"))
+	if err != nil {
+		t.Fatalf("Parse bad date failed: %v", err)
+	}
+	issues := Validate(icBadDate)
+	var hasDate, hasTime, hasEmpty bool
+	for _, iss := range issues {
+		switch iss.Code {
+		case "ERR_INVALID_UNB_DATE":
+			hasDate = true
+		case "ERR_INVALID_UNB_TIME":
+			hasTime = true
+		case "ERR_NO_MESSAGES":
+			hasEmpty = true
+		}
+	}
+	if !hasDate || !hasTime || !hasEmpty {
+		t.Fatalf("expected date/time/empty errors, got %+v", issues)
+	}
+
+	// 4. FormatDecimalInt64 must never panic on scale >= 64.
+	if got := FormatDecimalInt64(123, '.', 64); len(got) != 66 || got[:2] != "0." {
+		t.Fatalf("unexpected FormatDecimalInt64(123, '.', 64) = %q", got)
 	}
 }
