@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // RedactOptions controls which segments remain untouched during redaction.
@@ -45,6 +46,7 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 			}
 		}
 		d := ic.Delimiters
+		effDec := ic.EffectiveDecMark()
 		for _, seg := range ic.Segments {
 			if seg.StartOffset >= prevEnd && seg.EndOffset <= len(raw) {
 				out.Write(raw[prevEnd:seg.StartOffset])
@@ -54,7 +56,7 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 				out.Write(seg.Raw)
 				continue
 			}
-			redacted := redactSegment(seg, d)
+			redacted := redactSegment(seg, d, effDec)
 			out.WriteString(redacted)
 			out.WriteByte(d.SegTerm)
 		}
@@ -65,8 +67,77 @@ func RedactWithOptions(raw []byte, opts RedactOptions) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-func redactSegment(seg Segment, d Delimiters) string {
-	// Rebuild segment from elements using d.ElemSep & d.CompSep.
+func isActiveDelim(b byte, d Delimiters) bool {
+	if b == d.CompSep || b == d.ElemSep || b == d.SegTerm {
+		return true
+	}
+	if d.HasRelChar() && b == d.RelChar {
+		return true
+	}
+	if d.HasRepSep() && b == d.RepSep {
+		return true
+	}
+	return false
+}
+
+func pickSafeByte(d Delimiters, candidates ...byte) byte {
+	for _, c := range candidates {
+		if !isActiveDelim(c, d) && c != d.DecMark {
+			return c
+		}
+	}
+	for _, c := range candidates {
+		if !isActiveDelim(c, d) {
+			return c
+		}
+	}
+	return 'X'
+}
+
+func letterMask(d Delimiters) byte {
+	return pickSafeByte(d, 'X', 'Y', 'Z', 'Q', 'K', 'M', 'N', 'A')
+}
+
+func digitMask(d Delimiters) byte {
+	return pickSafeByte(d, '9', '8', '7', '6', '5', '4', '3', '2', '1', '0')
+}
+
+func zeroMask(d Delimiters) byte {
+	return pickSafeByte(d, '0', '1', '2', '3', '4', '5', '6', '7', '8', '9')
+}
+
+func safeLiteralPrefix(prefix string, d Delimiters) string {
+	lm := letterMask(d)
+	var b strings.Builder
+	b.Grow(len(prefix))
+	for i := 0; i < len(prefix); i++ {
+		if isActiveDelim(prefix[i], d) || prefix[i] == d.DecMark {
+			b.WriteByte(lm)
+		} else {
+			b.WriteByte(prefix[i])
+		}
+	}
+	return b.String()
+}
+
+func escapeSafe(s string, d Delimiters) string {
+	if d.HasRelChar() {
+		return Escape(s, d)
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	lm := letterMask(d)
+	for i := 0; i < len(s); i++ {
+		if isActiveDelim(s[i], d) {
+			b.WriteByte(lm)
+		} else {
+			b.WriteByte(s[i])
+		}
+	}
+	return b.String()
+}
+
+func redactSegment(seg Segment, d Delimiters, effDec byte) string {
 	parts := make([]string, len(seg.Elements)+1)
 	parts[0] = seg.Tag
 	for i, el := range seg.Elements {
@@ -75,34 +146,55 @@ func redactSegment(seg Segment, d Delimiters) string {
 
 	switch seg.Tag {
 	case "UNB":
-		// Preserve S001 (elem 1), redact S002 sender (elem 2), S003 receiver (elem 3), and S005 password (elem 6)
+		// Preserve S001 (elem 1), redact S002 sender (elem 2), S003 receiver (elem 3),
+		// S005 password (elem 6), and 0032 communications agreement ID (elem 10).
 		if len(seg.Elements) >= 2 {
-			parts[2] = redactPartyComp(seg.Elements[1], d, "SENDER")
+			parts[2] = redactPartyComp(seg.Elements[1], d, safeLiteralPrefix("SENDER", d))
 		}
 		if len(seg.Elements) >= 3 {
-			parts[3] = redactPartyComp(seg.Elements[2], d, "RECEIVER")
+			parts[3] = redactPartyComp(seg.Elements[2], d, safeLiteralPrefix("RECEIVER", d))
 		}
 		if len(seg.Elements) >= 6 && seg.Elements[5].Raw != "" {
 			parts[6] = redactAllCompsFirstMask(seg.Elements[5], d)
 		}
-	case "UNG":
+		if len(seg.Elements) >= 10 && seg.Elements[9].Raw != "" {
+			parts[10] = redactAllCompsPreserveLen(seg.Elements[9], d)
+		}
+	case "UNG", "UCI", "UCF":
 		if len(seg.Elements) >= 2 {
-			parts[2] = redactPartyComp(seg.Elements[1], d, "SENDER")
+			parts[2] = redactPartyComp(seg.Elements[1], d, safeLiteralPrefix("SENDER", d))
 		}
 		if len(seg.Elements) >= 3 {
-			parts[3] = redactPartyComp(seg.Elements[2], d, "RECEIVER")
+			parts[3] = redactPartyComp(seg.Elements[2], d, safeLiteralPrefix("RECEIVER", d))
+		}
+	case "BGM", "DOC":
+		// Elem 2 holds document/invoice number (C106.1004 or DE 1004).
+		if len(seg.Elements) >= 2 && seg.Elements[1].Raw != "" {
+			parts[2] = redactAllCompsFirstMask(seg.Elements[1], d)
 		}
 	case "NAD":
-		// Elem 2 = party ID (preserve valid GLN-13 Mod-10 if agency==9), Elem 3..9 = name/address/city/postcode
+		// Elem 2 = party ID (preserve valid GLN-13 Mod-10 if agency==9), Elem 3..9 = name/address/city/postcode.
 		if len(seg.Elements) >= 2 {
-			id := seg.CompVal(2, 0)
-			agency := seg.CompVal(2, 2)
-			if agency == "9" && ValidateGLN(id) {
-				redGLN := deterministicGS1Digits(id, 13)
-				parts[2] = replaceFirstComp(seg.Elements[1], d, redGLN)
-			} else if id != "" {
-				parts[2] = replaceFirstComp(seg.Elements[1], d, maskAlnumPreserveLen(id))
-			}
+			parts[2] = mapElementReps(seg.Elements[1], d, func(comps []string) []string {
+				if len(comps) == 0 {
+					return comps
+				}
+				out := append([]string(nil), comps...)
+				id := strings.TrimSpace(out[0])
+				agency := ""
+				if len(out) > 2 {
+					agency = strings.TrimSpace(out[2])
+				}
+				if id == "" {
+					return out
+				}
+				if agency == "9" && ValidateGLN(id) {
+					out[0] = deterministicGS1Digits(id, 13)
+				} else {
+					out[0] = maskAlnumPreserveLen(out[0], d)
+				}
+				return out
+			})
 		}
 		for idx := 3; idx <= len(seg.Elements); idx++ {
 			if seg.Elements[idx-1].Raw != "" {
@@ -114,16 +206,22 @@ func redactSegment(seg Segment, d Delimiters) string {
 			parts[2] = redactAllCompsPreserveLen(seg.Elements[1], d)
 		}
 	case "COM":
-		if len(seg.Elements) >= 1 {
-			parts[1] = redactAllCompsFirstMask(seg.Elements[0], d)
+		for ei := 1; ei <= len(seg.Elements); ei++ {
+			if seg.Elements[ei-1].Raw != "" {
+				parts[ei] = redactAllCompsFirstMask(seg.Elements[ei-1], d)
+			}
+		}
+	case "FII", "PCI", "SEL", "EQA", "PNA", "ADR", "PAS", "ATT", "NAT", "CLI", "CAV", "TXT":
+		for ei := 2; ei <= len(seg.Elements); ei++ {
+			if seg.Elements[ei-1].Raw != "" {
+				parts[ei] = redactAllCompsPreserveLen(seg.Elements[ei-1], d)
+			}
 		}
 	case "FTX":
-		// Redact free text in elem 4 (C108)
 		if len(seg.Elements) >= 4 && seg.Elements[3].Raw != "" {
 			parts[4] = redactAllCompsPreserveLen(seg.Elements[3], d)
 		}
 	case "RFF":
-		// Preserve qualifier and trailing C506 components (3..5), mask reference number unless SM1/SM2
 		if len(seg.Elements) >= 1 {
 			parts[1] = mapElementReps(seg.Elements[0], d, func(comps []string) []string {
 				if len(comps) < 2 {
@@ -132,70 +230,81 @@ func redactSegment(seg Segment, d Delimiters) string {
 				qual := strings.ToUpper(comps[0])
 				if comps[1] != "" && qual != "SM1" && qual != "SM2" {
 					out := append([]string(nil), comps...)
-					out[1] = maskAlnumPreserveLen(comps[1])
+					out[1] = maskAlnumPreserveLen(comps[1], d)
 					return out
 				}
 				return comps
 			})
 		}
 	case "GIN":
-		if strings.ToUpper(seg.ElemVal(1)) == "BJ" {
-			for ei := 2; ei <= len(seg.Elements); ei++ {
-				parts[ei] = mapElementReps(seg.Elements[ei-1], d, func(comps []string) []string {
-					out := append([]string(nil), comps...)
-					for ci, val := range comps {
-						if val == "" {
-							continue
-						}
-						if norm, ok := ValidateSSCC18(val); ok {
+		isBJ := strings.ToUpper(strings.TrimSpace(seg.ElemVal(1))) == "BJ"
+		for ei := 2; ei <= len(seg.Elements); ei++ {
+			parts[ei] = mapElementReps(seg.Elements[ei-1], d, func(comps []string) []string {
+				out := append([]string(nil), comps...)
+				for ci, val := range comps {
+					if val == "" {
+						continue
+					}
+					trimmed := strings.TrimSpace(val)
+					if isBJ {
+						if norm, ok := ValidateSSCC18(trimmed); ok {
 							redSSCC := deterministicGS1Digits(norm, 18)
-							if len(val) == 20 && strings.HasPrefix(val, "00") {
+							if len(trimmed) == 20 && strings.HasPrefix(trimmed, "00") {
 								redSSCC = "00" + redSSCC
 							}
 							out[ci] = redSSCC
 						} else {
-							out[ci] = maskDigitsPreserveLen(val)
+							out[ci] = maskDigitsPreserveLen(val, d)
 						}
+					} else {
+						out[ci] = maskAlnumPreserveLen(val, d)
 					}
-					return out
-				})
-			}
+				}
+				return out
+			})
 		}
 	case "EQD":
-		if strings.ToUpper(seg.ElemVal(1)) == "CN" && len(seg.Elements) >= 2 {
-			cid := seg.CompVal(2, 0)
-			if info, err := ValidateISO6346(cid); err == nil && info.Valid {
-				parts[2] = replaceFirstComp(seg.Elements[1], d, deterministicISO6346(cid))
-			} else if cid != "" {
-				parts[2] = replaceFirstComp(seg.Elements[1], d, maskAlnumPreserveLen(cid))
-			}
+		isCN := strings.ToUpper(strings.TrimSpace(seg.ElemVal(1))) == "CN"
+		if len(seg.Elements) >= 2 {
+			parts[2] = mapElementReps(seg.Elements[1], d, func(comps []string) []string {
+				if len(comps) == 0 || comps[0] == "" {
+					return comps
+				}
+				out := append([]string(nil), comps...)
+				cid := strings.TrimSpace(out[0])
+				if isCN {
+					if info, err := ValidateISO6346(cid); err == nil && info.Valid {
+						out[0] = deterministicISO6346(cid, d)
+						return out
+					}
+				}
+				out[0] = maskAlnumPreserveLen(out[0], d)
+				return out
+			})
 		}
 	case "PRI", "MOA", "PCD", "RTE":
-		// Elem 1 comp 1 (0-based index 1) holds price, amount, percentage, or unit rate
 		if len(seg.Elements) >= 1 {
 			parts[1] = mapElementReps(seg.Elements[0], d, func(comps []string) []string {
 				if len(comps) < 2 || comps[1] == "" {
 					return comps
 				}
 				out := append([]string(nil), comps...)
-				out[1] = redactNumericPreserveDec(comps[1], d.DecMark)
+				out[1] = redactNumericPreserveDec(comps[1], effDec, d)
 				return out
 			})
 		}
 	case "CUX":
-		// Elem 3 holds exchange rate (5402)
 		if len(seg.Elements) >= 3 && seg.Elements[2].Raw != "" {
 			parts[3] = mapElementReps(seg.Elements[2], d, func(comps []string) []string {
 				if len(comps) == 0 || comps[0] == "" {
 					return comps
 				}
 				out := append([]string(nil), comps...)
-				out[0] = redactNumericPreserveDec(comps[0], d.DecMark)
+				out[0] = redactNumericPreserveDec(comps[0], effDec, d)
 				return out
 			})
 		}
 	case "ALC":
-		// Redact free-text/monetary descriptions in elem 5 if any
 		if len(seg.Elements) >= 5 && seg.Elements[4].Raw != "" {
 			parts[5] = redactAllCompsPreserveLen(seg.Elements[4], d)
 		}
@@ -207,7 +316,7 @@ func redactSegment(seg Segment, d Delimiters) string {
 func joinEscapedComps(comps []string, d Delimiters) string {
 	out := make([]string, len(comps))
 	for i, c := range comps {
-		out[i] = Escape(c, d)
+		out[i] = escapeSafe(c, d)
 	}
 	return strings.Join(out, string(d.CompSep))
 }
@@ -231,7 +340,7 @@ func mapElementReps(el Element, d Delimiters, fn func(comps []string) []string) 
 	if len(out) == 0 {
 		return ""
 	}
-	return Escape(out[0], d)
+	return escapeSafe(out[0], d)
 }
 
 func redactAllCompsFirstMask(el Element, d Delimiters) string {
@@ -240,22 +349,7 @@ func redactAllCompsFirstMask(el Element, d Delimiters) string {
 			return comps
 		}
 		out := append([]string(nil), comps...)
-		out[0] = maskAlnumPreserveLen(comps[0])
-		return out
-	})
-}
-
-func redactFirstComp(el Element, d Delimiters, prefix string) string {
-	return mapElementReps(el, d, func(comps []string) []string {
-		if len(comps) == 0 || comps[0] == "" {
-			return comps
-		}
-		out := append([]string(nil), comps...)
-		if len(out[0]) <= len(prefix) {
-			out[0] = maskAlnumPreserveLen(out[0])
-		} else {
-			out[0] = prefix + maskAlnumPreserveLen(out[0][len(prefix):])
-		}
+		out[0] = maskAlnumPreserveLen(comps[0], d)
 		return out
 	})
 }
@@ -268,27 +362,16 @@ func redactPartyComp(el Element, d Delimiters, prefix string) string {
 		out := append([]string(nil), comps...)
 		if out[0] != "" {
 			if len(out[0]) <= len(prefix) {
-				out[0] = maskAlnumPreserveLen(out[0])
+				out[0] = maskAlnumPreserveLen(out[0], d)
 			} else {
-				out[0] = prefix + maskAlnumPreserveLen(out[0][len(prefix):])
+				out[0] = prefix + maskAlnumPreserveLen(out[0][len(prefix):], d)
 			}
 		}
 		for i := 2; i < len(out); i++ {
 			if out[i] != "" {
-				out[i] = maskAlnumPreserveLen(out[i])
+				out[i] = maskAlnumPreserveLen(out[i], d)
 			}
 		}
-		return out
-	})
-}
-
-func replaceFirstComp(el Element, d Delimiters, newVal string) string {
-	return mapElementReps(el, d, func(comps []string) []string {
-		if len(comps) == 0 {
-			return []string{newVal}
-		}
-		out := append([]string(nil), comps...)
-		out[0] = newVal
 		return out
 	})
 }
@@ -297,53 +380,67 @@ func redactAllCompsPreserveLen(el Element, d Delimiters) string {
 	return mapElementReps(el, d, func(comps []string) []string {
 		out := make([]string, len(comps))
 		for i, c := range comps {
-			out[i] = maskAlnumPreserveLen(c)
+			out[i] = maskAlnumPreserveLen(c, d)
 		}
 		return out
 	})
 }
 
-func maskAlnumPreserveLen(s string) string {
+func maskAlnumPreserveLen(s string, d Delimiters) string {
 	if s == "" {
 		return ""
 	}
-	b := []byte(s)
-	for i := 0; i < len(b); i++ {
-		c := b[i]
+	lm := letterMask(d)
+	dm := digitMask(d)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
 		switch {
-		case c >= '0' && c <= '9':
-			b[i] = '9'
-		case (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z'):
-			b[i] = 'X'
+		case unicode.IsNumber(r):
+			b.WriteByte(dm)
+		case unicode.IsLetter(r):
+			b.WriteByte(lm)
+		default:
+			b.WriteRune(r)
 		}
 	}
-	return string(b)
+	return b.String()
 }
 
-func maskDigitsPreserveLen(s string) string {
-	b := []byte(s)
-	for i := 0; i < len(b); i++ {
-		if b[i] >= '0' && b[i] <= '9' {
-			b[i] = '9'
+func maskDigitsPreserveLen(s string, d Delimiters) string {
+	dm := digitMask(d)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if unicode.IsNumber(r) {
+			b.WriteByte(dm)
+		} else {
+			b.WriteRune(r)
 		}
 	}
-	return string(b)
+	return b.String()
 }
 
-func redactNumericPreserveDec(s string, decMark byte) string {
-	b := []byte(s)
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c == decMark || c == '-' || c == '+' {
+func redactNumericPreserveDec(s string, effDec byte, d Delimiters) string {
+	zm := zeroMask(d)
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if r == '-' || r == '+' {
+			b.WriteRune(r)
 			continue
 		}
-		if c >= '0' && c <= '9' {
-			b[i] = '1'
-		} else {
-			b[i] = '1'
+		if effDec == 0 && (r == '.' || r == ',') {
+			b.WriteRune(r)
+			continue
 		}
+		if effDec != 0 && byte(r) == effDec && r < 128 {
+			b.WriteRune(r)
+			continue
+		}
+		b.WriteByte(zm)
 	}
-	return string(b)
+	return b.String()
 }
 
 func deterministicGS1Digits(seed string, totalLen int) string {
@@ -367,11 +464,10 @@ func deterministicGS1Digits(seed string, totalLen int) string {
 	return body + string(cd)
 }
 
-func deterministicISO6346(seed string) string {
+func deterministicISO6346(seed string, d Delimiters) string {
 	s := strings.ToUpper(strings.TrimSpace(seed))
 	h := sha256.Sum256([]byte("edifactlint-iso6346:" + seed))
 	v := binary.BigEndian.Uint64(h[:8])
-	// Preserve 4th char category ('U', 'J', 'Z', 'R') if valid, use 'RED' owner prefix
 	cat := byte('U')
 	if len(s) >= 4 && (s[3] == 'U' || s[3] == 'J' || s[3] == 'Z' || s[3] == 'R') {
 		cat = s[3]
@@ -380,7 +476,13 @@ func deterministicISO6346(seed string) string {
 	prefix10 := fmt.Sprintf("RED%c%06d", cat, serial)
 	cd, err := ComputeISO6346CheckDigit(prefix10)
 	if err != nil {
-		return "REDU0000008"
+		return maskAlnumPreserveLen("REDU0000008", d)
 	}
-	return prefix10 + string(cd)
+	candidate := prefix10 + string(cd)
+	for i := 0; i < len(candidate); i++ {
+		if isActiveDelim(candidate[i], d) {
+			return maskAlnumPreserveLen(candidate, d)
+		}
+	}
+	return candidate
 }

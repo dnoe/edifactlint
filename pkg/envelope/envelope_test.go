@@ -263,8 +263,49 @@ func FuzzParseAndRedact(f *testing.F) {
 		}
 		_ = Validate(ic)
 		_, _ = Format(data, false)
-		_, _ = Redact(data)
+		red, rerr := Redact(data)
+		if rerr == nil {
+			if _, perr := ParseAll(red); perr != nil {
+				t.Fatalf("ParseAll(Redact(data)) failed: %v\nin=%q\nred=%q", perr, string(data), string(red))
+			}
+		}
 	})
+}
+
+func TestNITCWDRedactComprehensive(t *testing.T) {
+	// 1. Custom UNA with disabled release char and 'X' as SegTerm must re-parse cleanly.
+	customUNA := []byte("UNA:+.  XUNB+UNOC:3+S1234+R5678+261209:1200+1XUNH+1+ORDERS:D:96A:UNXBGM+220+PO999+9XNAD+BY+12345++山田太郎:François MüllerXFII+OR+DE89370400440532013000+COBADEFFYYYXCOM+a@b.de:EM+49123:TE+49456:FYXUNT+5+1XUNZ+1+1X")
+	red, err := Redact(customUNA)
+	if err != nil {
+		t.Fatalf("Redact customUNA failed: %v", err)
+	}
+	if _, err := ParseAll(red); err != nil {
+		t.Fatalf("ParseAll(redacted customUNA) failed: %v\nred=%q", err, string(red))
+	}
+	for _, leak := range []string{"山田太郎", "François", "Müller", "DE89370400440532013000", "COBADEFFY", "49123", "49456"} {
+		if strings.Contains(string(red), leak) {
+			t.Fatalf("redacted output leaked %q: %s", leak, string(red))
+		}
+	}
+
+	// 2. UNA-less comma decimal INVOIC preserves ',' and passes Validate with 0 issues.
+	invoic := []byte("UNB+UNOC:3+SELLER+BUYER+261209:1200+1'UNH+1+INVOIC:D:96A:UN'BGM+380+INV-2026-1+9'CUX+2:EUR:4'LIN+1++4006381333931:EN'QTY+47:2:PCE'PRI+AAA:50,00'MOA+203:100,00'TAX+7+VAT+++:::19,00+S'UNS+S'MOA+79:100,00'MOA+125:100,00'MOA+176:19,00'MOA+77:119,00'UNT+14+1'UNZ+1+1'")
+	redInv, err := Redact(invoic)
+	if err != nil {
+		t.Fatalf("Redact invoic failed: %v", err)
+	}
+	if !strings.Contains(string(redInv), "MOA+77:000,00'") {
+		t.Fatalf("expected comma decimal preserved and zeroed in INVOIC, got: %s", string(redInv))
+	}
+	icInv, err := Parse(redInv)
+	if err != nil {
+		t.Fatalf("Parse redacted invoic failed: %v", err)
+	}
+	for _, iss := range Validate(icInv) {
+		if strings.Contains(iss.Code, "IMBALANCE") {
+			t.Fatalf("unexpected imbalance on redacted INVOIC: %+v", iss)
+		}
+	}
 }
 
 func TestNIT474FramingAndLexerEdgeCases(t *testing.T) {
@@ -455,7 +496,7 @@ func TestNIT478RedactFidelity(t *testing.T) {
 	if !strings.Contains(s, "RFF+ON:XX99999:00010:V2'") {
 		t.Fatalf("expected RFF C506 components 3..5 preserved, got: %s", s)
 	}
-	if !strings.Contains(s, "MOA+203:111.11*203:111.11'") {
+	if !strings.Contains(s, "MOA+203:000.00*203:000.00'") {
 		t.Fatalf("expected Syntax v4 repeating MOA preserved and redacted, got: %s", s)
 	}
 	if !strings.Contains(s, "FTX+AAI+++XXXXX XXXX*XXXXXX XXXX'") {
