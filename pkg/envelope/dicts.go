@@ -259,6 +259,10 @@ var edifactMessageTypes = map[string]string{
 	"PRICAT": "Price/Sales Catalogue (EANCOM D96A/D01B) — BGM+9, PGI price group, LIN item, PRI+AAA/AAB, CUX, DTM.",
 	"INVRPT": "Inventory Report (EANCOM D96A/D01B) — BGM+35, LIN item, QTY+145/156/198 stock levels, LOC+14/18, DTM.",
 	"SLSRPT": "Sales Data Report (EANCOM D96A/D01B) — BGM+396, LOC+162 store/point-of-sale, LIN item, QTY+61/153, MOA+38.",
+	"DELFOR": "Delivery Schedule (VDA/Odette/EANCOM D96A/D04A) — BGM+241, UNS+D, LIN, LOC+11/159, QTY+70 cumulative, SCC commitment horizons.",
+	"DELJIT": "Delivery Just-In-Time / Call-Off (VDA/Odette/EANCOM D96A/D04A) — BGM+242, SEQ sequence groups, LOC+11/159, LIN, PAC/GIN kanban & serials.",
+	"INSDES": "Instruction to Despatch (EANCOM/3PL D96A/D01B) — BGM+350, TDT+20, TOD incoterms, EQD+CN, LIN, QTY+113, PAC/GIN+BX, MEA+AAE+G.",
+	"PRODAT": "Product Data / Master Catalogue (EANCOM D96A/D01B) — BGM+2, LIN, PIA SA/HS, IMD B/F, ALI origin, MEA dimensions, CCI/CAV attributes, DGS+IMD.",
 	"CONTRL": "ISO 9735 Syntax & Service Report — UCI/UCF/UCM/UCS/UCD acknowledgment.",
 	"APERAK": "Application Error & Acknowledgment — BGM AP/CA/RE, RFF, ERC application error codes, FTX diagnostic text.",
 }
@@ -298,4 +302,11 @@ var edifactSegments = map[string]string{
 	"MEA":     "Measurements: MEA+AAE+VGM (SOLAS verified gross mass), MEA+WT (gross weight).",
 	"TMP":     "Temperature: TMP+2 transport temperature in Celsius/Fahrenheit (e.g. -18.0 CEL).",
 	"DGS":     "Dangerous Goods: DGS+IMD IMDG class + UN number.",
+	"SCC":     "Scheduling Conditions (DELFOR/DELJIT): delivery plan commitment status (1 firm, 4 forecast, 10 immediate) and frequency.",
+	"GIS":     "General Indicator (DELFOR): processing indicator (e.g. GIS+37 complete delivery schedule).",
+	"SEQ":     "Sequence Details (DELJIT): JIS/JIT sequence status indicator and sequence reference number.",
+	"CCI":     "Characteristic/Class ID (PRODAT): product attribute class code and characteristic type code.",
+	"CAV":     "Characteristic Value (PRODAT): coded or free-text attribute value paired with CCI.",
+	"ALI":     "Additional Information (PRODAT): country of origin and special handling/tariff indicators.",
+	"UNS":     "Section Control: separates header, detail (UNS+D), and summary (UNS+S) sections.",
 }

@@ -27,7 +27,8 @@ edifactlint fmt inbound_desadv.edi
 edifactlint tree inbound_desadv.edi
 edifactlint tree stowage_baplie.edi
 
-# Offline dictionary lookup for CONTRL error codes, ISO 6346 check digits, UNOA-UNOY charsets & EANCOM qualifiers
+# Offline dictionary lookup for CONTRL error codes, ISO 6346 check digits, UNOA-UNOY charsets,
+# automotive/3PL types (DELFOR/DELJIT/INSDES/PRODAT) & EANCOM qualifiers
 edifactlint explain CONTRL:12
 edifactlint explain MSCU1234567
 edifactlint explain UNOA

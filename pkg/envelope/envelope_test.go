@@ -207,7 +207,7 @@ func TestFormatAndRedactPreserveValidity(t *testing.T) {
 }
 
 func TestExplainDictionary(t *testing.T) {
-	for _, q := range []string{"CONTRL:12", "CONTRL:21", "CONTRL:28", "CONTRL:29", "CSQU3054383", "UNOA", "45R1", "BAPLIE", "LOC+147", "REMADV", "PRICAT", "INVRPT", "SLSRPT", "UCF", "ERC", "4006381333931", "5412345000013"} {
+	for _, q := range []string{"CONTRL:12", "CONTRL:21", "CONTRL:28", "CONTRL:29", "CSQU3054383", "UNOA", "45R1", "BAPLIE", "LOC+147", "REMADV", "PRICAT", "INVRPT", "SLSRPT", "DELFOR", "DELJIT", "INSDES", "PRODAT", "SCC", "SEQ", "UCF", "ERC", "4006381333931", "5412345000013"} {
 		res, ok := Explain(q)
 		if !ok || res.Title == "" || res.Description == "" {
 			t.Errorf("Explain(%q) failed: ok=%v res=%+v", q, ok, res)
