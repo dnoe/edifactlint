@@ -72,7 +72,7 @@ jobs:
 | --- | --- | --- | --- |
 | `files` | Yes | — | Newline- or space-separated file paths, directories, or globs (`**` supported). |
 | `extra-args` | No | `""` | Additional flags passed to `edifactlint check`. |
-| `version` | No | `latest` | Release tag (e.g. `v0.2.2`), `latest`, or `source` to build from source. |
+| `version` | No | `latest` | Release tag (e.g. `v0.2.5`), `latest`, or `source` to build from source. |
 
 ## Protocol Conformance Suite (`edifactconform` & `conformance`)
 

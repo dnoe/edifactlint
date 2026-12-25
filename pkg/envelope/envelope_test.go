@@ -974,3 +974,53 @@ func TestNITCWKRegressions(t *testing.T) {
 		t.Fatalf("unexpected FormatDecimalInt64(123, '.', 64) = %q", got)
 	}
 }
+
+func TestNITDBKMidStreamUTF8BOM(t *testing.T) {
+	bom := "\xEF\xBB\xBF"
+	cases := []struct {
+		name      string
+		raw       string
+		wantRefs  []string
+		wantTypes []string
+	}{
+		{
+			name:      "bom_before_second_UNA_after_UNZ",
+			raw:       bom + "UNA:+.? 'UNB+UNOC:3+S1+R1+261209:1200+IC1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'UNZ+1+IC1'\n" + bom + "UNA^|.? ~UNB|UNOC^3|S2|R2|261209^1200|IC2~UNH|2|INVOIC^D^96A^UN~BGM|380|IV1|9~UNT|3|2~UNZ|1|IC2~",
+			wantRefs:  []string{"IC1", "IC2"},
+			wantTypes: []string{"ORDERS", "INVOIC"},
+		},
+		{
+			name:      "bom_before_second_UNB_after_UNZ",
+			raw:       "UNB+UNOC:3+S1+R1+261209:1200+IC1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'UNT+3+1'UNZ+1+IC1'\r\n" + bom + "UNB+UNOC:3+S2+R2+261209:1200+IC2'UNH+2+DESADV:D:96A:UN'BGM+351+DN1+9'UNT+3+2'UNZ+1+IC2'\n" + bom,
+			wantRefs:  []string{"IC1", "IC2"},
+			wantTypes: []string{"ORDERS", "DESADV"},
+		},
+		{
+			name:      "bom_before_second_interchange_without_UNZ",
+			raw:       "UNB+UNOC:3+S1+R1+261209:1200+IC1'UNH+1+ORDERS:D:96A:UN'UNT+2+1'\n" + bom + "UNA:+.? 'UNB+UNOC:3+S2+R2+261209:1200+IC2'UNH+2+ORDERS:D:96A:UN'UNT+2+2'UNZ+1+IC2'",
+			wantRefs:  []string{"IC1", "IC2"},
+			wantTypes: []string{"ORDERS", "ORDERS"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ics, err := ParseAll([]byte(tc.raw))
+			if err != nil {
+				t.Fatalf("ParseAll failed: %v", err)
+			}
+			if len(ics) != len(tc.wantRefs) {
+				t.Fatalf("got %d interchanges, want %d", len(ics), len(tc.wantRefs))
+			}
+			for i, ic := range ics {
+				if ic.ControlRef != tc.wantRefs[i] {
+					t.Errorf("ic[%d].ControlRef = %q, want %q", i, ic.ControlRef, tc.wantRefs[i])
+				}
+				msgs := ic.AllMessages()
+				if len(msgs) != 1 || msgs[0].MsgType != tc.wantTypes[i] {
+					t.Errorf("ic[%d] msgs = %+v, want MsgType %q", i, msgs, tc.wantTypes[i])
+				}
+			}
+		})
+	}
+}

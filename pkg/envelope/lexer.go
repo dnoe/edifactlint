@@ -6,6 +6,21 @@ import (
 	"strings"
 )
 
+func skipWSAndBOM(raw []byte, pos int) int {
+	for pos < len(raw) {
+		if raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n' {
+			pos++
+			continue
+		}
+		if len(raw)-pos >= 3 && raw[pos] == 0xEF && raw[pos+1] == 0xBB && raw[pos+2] == 0xBF {
+			pos += 3
+			continue
+		}
+		break
+	}
+	return pos
+}
+
 // ExtractDelimiters inspects byte 0 (after optional UTF-8 BOM and leading whitespace)
 // and extracts ISO 9735 delimiters from UNA or defaults for UNB.
 // Returns the delimiters, the byte offset where segments begin (after UNA[0:9] and any trailing CR/LF), and any error.
@@ -13,13 +28,7 @@ func ExtractDelimiters(raw []byte) (Delimiters, int, error) {
 	if len(raw) == 0 {
 		return Delimiters{}, 0, ErrInvalidInterchange
 	}
-	pos := 0
-	if len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-		pos = 3
-	}
-	for pos < len(raw) && (raw[pos] == ' ' || raw[pos] == '\t' || raw[pos] == '\r' || raw[pos] == '\n') {
-		pos++
-	}
+	pos := skipWSAndBOM(raw, 0)
 	if len(raw)-pos < 3 {
 		return Delimiters{}, 0, ErrInvalidInterchange
 	}
@@ -187,13 +196,8 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 	totalElems := 0
 
 	for cursor < len(raw) {
-		// Skip leading whitespace or BOM between interchanges.
-		if cursor == 0 && len(raw) >= 3 && raw[0] == 0xEF && raw[1] == 0xBB && raw[2] == 0xBF {
-			cursor = 3
-		}
-		for cursor < len(raw) && (raw[cursor] == ' ' || raw[cursor] == '\t' || raw[cursor] == '\r' || raw[cursor] == '\n') {
-			cursor++
-		}
+		// Skip leading whitespace and UTF-8 BOM sequences at stream start or between interchanges.
+		cursor = skipWSAndBOM(raw, cursor)
 		if cursor >= len(raw) {
 			break
 		}
@@ -215,6 +219,11 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 				}
 				if scanPos >= len(raw) {
 					break
+				}
+				if segCountEst > 0 && len(raw)-scanPos >= 3 && raw[scanPos] == 0xEF && raw[scanPos+1] == 0xBB && raw[scanPos+2] == 0xBF {
+					if _, _, uerr := ExtractDelimiters(raw[scanPos:]); uerr == nil {
+						break
+					}
 				}
 				if segCountEst > 0 && len(raw)-scanPos >= 9 && bytes.Equal(raw[scanPos:scanPos+3], []byte("UNA")) {
 					if _, _, uerr := ExtractDelimiters(raw[scanPos:]); uerr == nil {
@@ -246,10 +255,7 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 		}
 		if d.HasUNA {
 			// Find exact 9-byte UNA slice
-			uPos := unaStart
-			for uPos < len(raw) && (raw[uPos] == ' ' || raw[uPos] == '\t' || raw[uPos] == '\r' || raw[uPos] == '\n') {
-				uPos++
-			}
+			uPos := skipWSAndBOM(raw, unaStart)
 			if uPos+9 <= len(raw) {
 				ic.UNARaw = raw[uPos : uPos+9]
 			}
@@ -304,6 +310,11 @@ func ParseWithLimits(raw []byte, lim Limits) ([]*Interchange, error) {
 			}
 			if cursor >= len(raw) {
 				break
+			}
+			if ic.UNB.Tag == "UNB" && len(raw)-cursor >= 3 && raw[cursor] == 0xEF && raw[cursor+1] == 0xBB && raw[cursor+2] == 0xBF {
+				if _, _, uerr := ExtractDelimiters(raw[cursor:]); uerr == nil {
+					break
+				}
 			}
 			if ic.UNB.Tag == "UNB" && len(raw)-cursor >= 9 && bytes.Equal(raw[cursor:cursor+3], []byte("UNA")) {
 				if _, _, uerr := ExtractDelimiters(raw[cursor:]); uerr == nil {

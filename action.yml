@@ -15,7 +15,7 @@ inputs:
     required: false
     default: ""
   version:
-    description: "Release version tag (e.g. `v0.2.2`), `latest`, or `source` to build from the action repository."
+    description: "Release version tag (e.g. `v0.2.5`), `latest`, or `source` to build from the action repository."
     required: false
     default: "latest"
 
