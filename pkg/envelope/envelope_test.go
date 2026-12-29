@@ -1024,3 +1024,50 @@ func TestNITDBKMidStreamUTF8BOM(t *testing.T) {
 		})
 	}
 }
+
+func TestNITEDMUNOCCheckRunes(t *testing.T) {
+	// Valid European UTF-8 chars (whose continuation bytes are in 0x80..0x9F) must pass UNOC/UNOD.
+	for _, syn := range []string{"UNOC", "UNOD"} {
+		raw := "UNB+" + syn + ":3+MÜLLER+FRANÇOIS+261209:1200+IC1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'FTX+AAI+++ÄÖÜ ÉÇÑ ß €100'UNT+4+1'UNZ+1+IC1'"
+		ic, err := Parse([]byte(raw))
+		if err != nil {
+			t.Fatalf("%s Parse failed: %v", syn, err)
+		}
+		for _, iss := range Validate(ic) {
+			if iss.Code == "ERR_CHARSET_VIOLATION" {
+				t.Errorf("%s falsely rejected valid UTF-8 European text: %+v", syn, iss)
+			}
+		}
+	}
+
+	// C0, DEL, C1 Unicode control characters, and invalid raw UTF-8 bytes must still fail.
+	badCases := []struct {
+		name string
+		text string
+	}{
+		{"c0_bel", "A\x07B"},
+		{"del", "A\x7fB"},
+		{"c1_u0080", "A\u0080B"},
+		{"c1_u009f", "A\u009fB"},
+		{"invalid_utf8_latin1", "M\xc4LLER"},
+	}
+	for _, tc := range badCases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := "UNB+UNOC:3+S+R+261209:1200+IC1'UNH+1+ORDERS:D:96A:UN'BGM+220+PO1+9'FTX+AAI+++" + tc.text + "'UNT+4+1'UNZ+1+IC1'"
+			ic, err := Parse([]byte(raw))
+			if err != nil {
+				t.Fatalf("Parse failed: %v", err)
+			}
+			var gotErr bool
+			for _, iss := range Validate(ic) {
+				if iss.Code == "ERR_CHARSET_VIOLATION" {
+					gotErr = true
+					break
+				}
+			}
+			if !gotErr {
+				t.Errorf("expected ERR_CHARSET_VIOLATION for %s, got %+v", tc.name, Validate(ic))
+			}
+		})
+	}
+}

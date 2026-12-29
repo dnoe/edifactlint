@@ -356,11 +356,15 @@ func Validate(ic *Interchange) []Issue {
 		case isUNOCFamily:
 			lvlName = synID + " ISO-8859"
 			checkStrFn = func(val string) bool {
-				for bi := 0; bi < len(val); bi++ {
-					b := val[bi]
-					if b < 0x20 || (b >= 0x7F && b <= 0x9F) {
+				for i := 0; i < len(val); {
+					r, size := utf8.DecodeRuneInString(val[i:])
+					if r == utf8.RuneError && size == 1 {
 						return false
 					}
+					if r < 0x20 || (r >= 0x7F && r <= 0x9F) {
+						return false
+					}
+					i += size
 				}
 				return true
 			}
